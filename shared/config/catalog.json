@@ -6,7 +6,9 @@
    "icon": "💇",
    "types": [
     "Salon",
-    "Spa"
+    "Spa",
+    "Fitness Studio",
+    "Makeup Studio"
    ],
    "groups": [
     {
@@ -211,6 +213,12 @@
     "Spa": [
      "Massage & spa",
      "Facials & skin"
+    ],
+    "Fitness Studio": [
+     "Fitness & wellness"
+    ],
+    "Makeup Studio": [
+     "Makeup & bridal"
     ]
    }
   },
@@ -482,7 +490,11 @@
    "name": "Healthcare",
    "icon": "✚",
    "types": [
-    "Dental Clinic"
+    "Dental Clinic",
+    "Physiotherapy Clinic",
+    "Skin Clinic",
+    "Eye Clinic",
+    "Veterinary Clinic"
    ],
    "groups": [
     {
@@ -704,6 +716,18 @@
    "openGroups": {
     "Dental Clinic": [
      "Dental"
+    ],
+    "Physiotherapy Clinic": [
+     "Physiotherapy"
+    ],
+    "Skin Clinic": [
+     "Dermatology"
+    ],
+    "Eye Clinic": [
+     "Eye care"
+    ],
+    "Veterinary Clinic": [
+     "Veterinary"
     ]
    }
   },
