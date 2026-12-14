@@ -120,3 +120,20 @@ def test_new_columns_added_to_an_existing_database(tmp_path, monkeypatch):
     assert "areas" in [c["name"] for c in inspect(database.get_engine()).get_columns("businesses")]
     assert database.create_all() == []  # second start: nothing to add
     config.reset_settings_cache()
+
+
+def test_longest_window_respects_breaks_and_staff_choice():
+    from services.booking.availability import longest_window
+    ravi = StaffDay(1, "Ravi", 9 * 60, 19 * 60, 13 * 60, 14 * 60, True, busy=[])
+    sita = StaffDay(2, "Sita", 9 * 60, 19 * 60, None, None, True, busy=[])
+    assert longest_window(_day(staff=[ravi])) == 300
+    assert longest_window(_day(staff=[ravi, sita])) == 600
+    assert longest_window(_day(staff=[ravi, sita]), 1) == 300
+    assert longest_window(_day()) == 600  # no staff: whole opening hours
+
+
+def test_full_address_does_not_repeat_city():
+    from services.booking.engine import full_address
+    assert full_address(SimpleNamespace(address="Plot 4, Madhapur, Hyderabad", city="Hyderabad")) == "Plot 4, Madhapur, Hyderabad"
+    assert full_address(SimpleNamespace(address="Plot 4, Madhapur", city="Hyderabad")) == "Plot 4, Madhapur, Hyderabad"
+    assert full_address(SimpleNamespace(address="", city="Hyderabad")) == "Hyderabad"

@@ -46,7 +46,7 @@ from dbhandlers.models import (
 )
 from services.auth.passwords import token_hash, validate_email
 from services.booking.availability import (
-    DayInput, StaffDay, compute_slots, interval_and_duration, pick_staff, to_min,
+    DayInput, StaffDay, compute_slots, interval_and_duration, longest_window, pick_staff, to_min,
 )
 from services.business.closures import closed_by_rules
 from services.payments import gateway
@@ -90,6 +90,22 @@ def today_local(now: datetime) -> date:
 
 def window(now: datetime) -> tuple[date, date]:
     return booking_window(today_local(now), get_settings().booking_window_months)
+
+
+def outside_window_message(d: date, lo: date, hi: date) -> str:
+    """Past dates and too-far dates get different, specific messages."""
+    if d < lo:
+        return f"That date has passed. The earliest date you can book is {lo.strftime('%d %b %Y')}."
+    return (f"Bookings open up to {get_settings().booking_window_months} months ahead. "
+            f"The last date you can book is {hi.strftime('%d %b %Y')}.")
+
+
+def full_address(biz: Business) -> str:
+    """Street address + city, without repeating the city when the owner already typed it into the address."""
+    addr, city = (biz.address or "").strip(), (biz.city or "").strip()
+    if city and addr.lower().rstrip(" ,.").endswith(city.lower()):
+        return addr.rstrip(" ,.")
+    return ", ".join(x for x in [addr, city] if x)
 
 
 def is_open_day(biz: Business, closures: list, d: date) -> bool:
@@ -168,7 +184,7 @@ def closures_for(db: Session, business_id: int) -> list[Closure]:
 def check_date(db: Session, biz: Business, d: date, now: datetime) -> list:
     lo, hi = window(now)
     if d < lo or d > hi:
-        raise bad_request("Choose a date within the next 2 months.", code="outside_window")
+        raise bad_request(outside_window_message(d, lo, hi), code="outside_window")
     closures = closures_for(db, biz.id)
     if not is_open_day(biz, closures, d):
         raise bad_request("This business is closed on the selected date. Please choose another day.", code="closed")
@@ -187,9 +203,16 @@ def availability(db: Session, biz: Business, service_ids: list[int], staff_choic
     services = bookable_services(db, biz, service_ids, d)
     _validate_staff_choice(db, biz, staff_choice)
     day = build_day(db, biz, services, d, now)
-    slots = compute_slots(day, staff_choice if staff_choice == "any" else int(staff_choice))
-    return {"date": d.isoformat(), "closed": False, "slots": [
+    choice = staff_choice if staff_choice == "any" else int(staff_choice)
+    slots = compute_slots(day, choice)
+    out = {"date": d.isoformat(), "closed": False, "slots": [
         {"time": s["time"], "label": s["label"], "period": s["period"]} for s in slots]}
+    if not slots:
+        longest = longest_window(day, choice)
+        if day.duration > longest:
+            # No day will ever work: the booking is longer than any uninterrupted working stretch.
+            out.update(too_long=True, duration_min=day.duration, longest_window_min=longest)
+    return out
 
 
 def _validate_staff_choice(db: Session, biz: Business, staff_choice: str) -> None:
@@ -198,10 +221,10 @@ def _validate_staff_choice(db: Session, biz: Business, staff_choice: str) -> Non
     try:
         sid = int(staff_choice)
     except (TypeError, ValueError):
-        raise bad_request("Choose a valid staff member.")
+        raise bad_request("Choose a valid staff member.", code="bad_staff")
     st = db.get(Staff, sid)
     if st is None or st.business_id != biz.id or not st.shown:
-        raise bad_request("Choose a valid staff member.")
+        raise bad_request("Choose a valid staff member.", code="bad_staff")
 
 
 def closed_dates(db: Session, biz: Business, now: datetime) -> list[str]:

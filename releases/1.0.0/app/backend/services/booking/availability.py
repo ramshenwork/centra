@@ -120,6 +120,29 @@ def pick_staff(day: DayInput, start: int, staff_choice: str | int) -> int | None
     return int(staff_choice) if int(staff_choice) in free else -1
 
 
+def longest_window(day: DayInput, staff_choice: str | int = "any") -> int:
+    """
+    The longest uninterrupted working stretch (minutes) a booking could ever fit into: each staff member's
+    shift, clipped to opening hours and split at their break. Uses the shift pattern itself, not today's
+    availability (day off, leave, existing bookings), so a booking longer than this can't fit on ANY day.
+    With no staff it is simply the opening hours.
+    """
+    if not day.staff:
+        return max(0, day.close_min - day.open_min)
+    best = 0
+    for st in day.staff:
+        if staff_choice != "any" and st.id != int(staff_choice):
+            continue
+        lo, hi = max(st.start, day.open_min), min(st.end, day.close_min)
+        if hi <= lo:
+            continue
+        parts = [(lo, hi)]
+        if st.break_start is not None and st.break_end is not None and _overlaps(lo, hi, st.break_start, st.break_end):
+            parts = [(lo, max(lo, st.break_start)), (min(hi, st.break_end), hi)]
+        best = max(best, *(b - a for a, b in parts))
+    return best
+
+
 def interval_and_duration(services, default_interval: int) -> tuple[int, int]:
     intervals = [s.interval_min for s in services if s.interval_min]
     interval = min(intervals) if intervals else default_interval

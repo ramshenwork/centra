@@ -70,7 +70,7 @@ def public_business(db: Session, biz: Business, now) -> dict:
                           .order_by(Service.sort, Service.id)).all()
     staff = db.scalars(select(Staff).where(Staff.business_id == biz.id, Staff.shown.is_(True)).order_by(Staff.id)).all()
     return {
-        "slug": biz.slug, "name": biz.name, "address": ", ".join(x for x in [biz.address, biz.city] if x),
+        "slug": biz.slug, "name": biz.name, "address": engine.full_address(biz),
         "phone": biz.phone, "logo": biz.logo_url, "type": biz.business_type,
         "hours": f"{label_12h(biz.open_time)} – {label_12h(biz.close_time)}",
         "days": biz.working_days or [], "prices": biz.show_pricing, "allowMultiple": biz.allow_multiple,

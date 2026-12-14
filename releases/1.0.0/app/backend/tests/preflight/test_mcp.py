@@ -138,3 +138,88 @@ def test_mcp_head_probe_is_ok(app_client):
         assert c.get("/.well-known/oauth-protected-resource").status_code == 404  # = no sign-in needed
         assert rpc(c, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                       "clientInfo": {"name": "t", "version": "1"}}).status_code == 200
+
+
+# --- fixes from the MCP test report -------------------------------------------------
+
+def _set(slug, **fields):
+    from dbhandlers.database import session_factory
+    from dbhandlers.models import Business
+    with session_factory()() as db:
+        b = db.query(Business).filter_by(slug=slug).one()
+        for k, v in fields.items():
+            setattr(b, k, v)
+        db.commit()
+
+
+def test_search_matches_whole_words_and_synonyms(app_client):
+    staff = [{"name": "Dr Rao", "role": "Dentist", "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+              "start": "09:00", "end": "19:00", "break": "none", "interval": "30"}]
+    signup_business(app_client, "hc@x.com", "care-clinic", name="Healthcare Clinic", areas=["Ameerpet"], staff=staff)
+    with TestClient(app_client.app) as c:
+        err, r = call(c, "search_businesses", query="car", area="Ameerpet, Hyderabad")
+        assert r["count"] == 0  # 'car' no longer matches inside 'healthcare'
+        err, r = call(c, "search_businesses", query="dentist", area="Ameerpet, Hyderabad")
+        assert r["count"] == 1  # staff role
+        err, r = call(c, "search_businesses", query="manicures", area="Ameerpet, Hyderabad")
+        assert r["count"] == 1  # plural of a service name
+
+
+def test_synonym_expansion(app_client):
+    signup_business(app_client, "dn@x.com", "smile-dental", name="Smile Dental Care", areas=["Ameerpet"])
+    with TestClient(app_client.app) as c:
+        err, r = call(c, "search_businesses", query="dentist", area="Ameerpet, Hyderabad")
+        assert r["count"] == 1 and r["businesses"][0]["slug"] == "smile-dental"
+
+
+def test_area_spacing_typos_and_city_only(app_client):
+    signup_business(app_client, "bh@x.com", "bh-salon", areas=["Banjara Hills"])
+    _set("bh-salon", address="Road No 12, Banjara Hills, Hyderabad")
+    with TestClient(app_client.app) as c:
+        for area in ["Banjarahills, Hyderabad", "banjara hils", "Banjara Hills"]:
+            err, r = call(c, "search_businesses", query="salon", area=area)
+            assert r["count"] == 1 and r["businesses"][0]["match"] == "listed area", area
+        err, r = call(c, "search_businesses", query="salon", area="Hyderabad")
+        assert r["count"] == 1 and r["businesses"][0]["match"] == "same city"
+        assert r["businesses"][0]["address"] == "Road No 12, Banjara Hills, Hyderabad"  # city not doubled
+
+
+def test_dates_window_staff_and_duplicate_errors(app_client):
+    staff = [{"name": "Ravi", "role": "", "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+              "start": "09:00", "end": "19:00", "break": "13:00-14:00", "interval": "30"}]
+    signup_business(app_client, "dt@x.com", "dt-salon", staff=staff)
+    with TestClient(app_client.app) as c:
+        err, biz = call(c, "get_business", slug="dt-salon")
+        sid = biz["services"][0]["id"]
+        ravi = [s for s in biz["staff"] if s["name"] == "Ravi"][0]
+        assert ravi["break_time"] == "13:00–14:00" and ravi["hours"] == "09:00–19:00"
+        assert biz["deposit"] == {"required": False}
+        err, msg = call(c, "check_availability", slug="dt-salon", service_ids=[sid], date="2026-02-30")
+        assert err and "isn't a real calendar date" in msg
+        err, r = call(c, "check_availability", slug="dt-salon", service_ids=[sid], date=future_date(-5).isoformat())
+        assert "passed" in r["note"] and "earliest date" in r["note"]
+        err, r = call(c, "check_availability", slug="dt-salon", service_ids=[sid], date=future_date(120).isoformat())
+        assert "last date you can book" in r["note"]
+        d = future_date(3).isoformat()
+        err, msg = call(c, "check_availability", slug="dt-salon", service_ids=[sid], date=d, staff="99999")
+        assert err and ravi["id"] in msg and "Ravi" in msg
+        err, msg = call(c, "check_availability", slug="dt-salon", service_ids=[sid, 99999], date=d)
+        assert err and "99999 is not a service" in msg
+        err, msg = call(c, "check_availability", slug="dt-salon", service_ids=[sid, sid], date=d)
+        assert err and "more than once" in msg
+
+
+def test_too_long_service_is_explained(app_client):
+    staff = [{"name": "Ravi", "role": "", "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+              "start": "09:00", "end": "19:00", "break": "13:00-14:00", "interval": "30"}]
+    signup_business(app_client, "tl@x.com", "tl-salon", staff=staff)
+    from dbhandlers.database import session_factory
+    from dbhandlers.models import Service
+    with TestClient(app_client.app) as c:
+        err, biz = call(c, "get_business", slug="tl-salon")
+        sid = biz["services"][0]["id"]
+        with session_factory()() as db:
+            db.get(Service, sid).duration_min = 480
+            db.commit()
+        err, r = call(c, "check_availability", slug="tl-salon", service_ids=[sid], date=future_date(3).isoformat())
+        assert r["slots"] == [] and "8 h" in r["note"] and "5 h" in r["note"] and "can't be booked online" in r["note"]

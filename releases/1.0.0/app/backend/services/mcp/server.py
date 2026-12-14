@@ -32,12 +32,12 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import select
 
-from app_platform.config import get_settings
+from app_platform.config import get_settings, load_json_config
 from app_platform.errors import AppError
 from app_platform.logger import get_logger
 from app_platform.timeutil import label_12h
 from dbhandlers.database import session_factory, utcnow
-from dbhandlers.models import Business
+from dbhandlers.models import Business, Service, Staff
 from middlewares.rate_limit import check as rate_check
 from services.booking import engine
 
@@ -45,7 +45,8 @@ log = get_logger("mcp")
 
 INSTRUCTIONS = """\
 CENTRA lets you book appointments at independent service businesses in India
-(salons, spas, dental clinics, car detailing and car service, photography studios).
+(salons, spas, fitness and makeup studios, dental, physiotherapy, skin, eye and veterinary clinics,
+car detailing and car service, photography studios).
 
 A. If the user NAMES a business ("book at Glow Salon"):
    call find_business with that name (and their area if they gave one).
@@ -64,6 +65,8 @@ Then:
 2. check_availability with the service ids and a date (YYYY-MM-DD, India time) to get free start times.
 3. BEFORE create_booking, read back the business, area, services, date, time and staff and get the user's explicit
    confirmation, plus their name, email and phone number. Never invent these details.
+   If the business needs extra details (for example the customer's address for a home visit), put them in
+   create_booking's `note`.
 4. create_booking. Tell the user the booking code and give them the manage link (view, reschedule or cancel).
    If a deposit is required, tell them the slot is held for a few minutes and they must open the link to pay.
 
@@ -87,10 +90,55 @@ def _visible_business(db, slug: str, now) -> Business:
 
 
 def _parse_date(value: str) -> date_cls:
+    v = (value or "").strip()
     try:
-        return date_cls.fromisoformat((value or "").strip())
+        return date_cls.fromisoformat(v)
     except ValueError:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            raise ToolError(f"{v} isn't a real calendar date. Check the day and the month.")
         raise ToolError("Dates must be in YYYY-MM-DD format, e.g. 2026-10-28.")
+
+
+def _service_ids(service_ids) -> list[int]:
+    """Numeric ids, each at most once (repeats used to be dropped silently)."""
+    try:
+        ids = [int(x) for x in (service_ids or [])]
+    except (TypeError, ValueError):
+        raise ToolError("service_ids must be a list of numeric service ids from get_business.")
+    repeated = sorted({i for i in ids if ids.count(i) > 1})
+    if repeated:
+        raise ToolError(f"Service id(s) {', '.join(map(str, repeated))} listed more than once. A service can appear "
+                        "once per booking; to book the same service twice, make two bookings.")
+    return ids
+
+
+def _hours_text(minutes: int) -> str:
+    h, m = divmod(int(minutes), 60)
+    return f"{h} h {m} min" if h and m else (f"{h} h" if h else f"{m} min")
+
+
+def _explain(db, biz: Business, err: AppError, ids: list[int], d: date_cls) -> str:
+    """Agent-friendly detail for the engine's customer-worded errors."""
+    if err.code == "service_unavailable":
+        rows = {s.id: s for s in db.scalars(select(Service).where(Service.id.in_(ids))).all()} if ids else {}
+        why = []
+        for i in ids:
+            sv = rows.get(i)
+            if sv is None or sv.business_id != biz.id:
+                why.append(f"{i} is not a service of {biz.name}")
+            elif not sv.shown:
+                why.append(f"{i} ({sv.name}) is hidden by the business")
+            elif engine.suspended_on(sv, d):
+                why.append(f"{i} ({sv.name}) is not offered on {d.isoformat()}")
+        if why:
+            return "These services can't be booked: " + "; ".join(why) + ". Use the service ids from get_business."
+    if err.code == "bad_staff":
+        staff = [st for st in db.scalars(select(Staff).where(Staff.business_id == biz.id, Staff.shown.is_(True))
+                                         .order_by(Staff.id)).all() if not engine.suspended_on(st, d)]
+        valid = ", ".join(f"'{st.id}' ({st.name})" for st in staff)
+        return (f"That staff id isn't valid for {biz.name}. Valid staff ids: {valid}, or 'any'." if staff else
+                f"{biz.name} has no staff to choose from; use 'any'.")
+    return err.message
 
 
 def _norm(text: str) -> str:
@@ -122,21 +170,72 @@ def _area_tokens(area: str) -> list[str]:
     return [t for t in _norm(area).split() if len(t) > 2]
 
 
+AREA_FUZZY = 0.9
+
+
+def _close(a: str, b: str) -> bool:
+    """Same word, or a near-miss spelling of a longer word (Kukatpali ~ Kukatpally)."""
+    return a == b or (len(a) >= 5 and len(b) >= 5 and SequenceMatcher(None, a, b).ratio() >= AREA_FUZZY)
+
+
+def _place_hit(local: list[str], places: list[str]) -> bool:
+    """Do the customer's area words point at one of these (normalised) place strings?"""
+    if any(t in " | ".join(places) for t in local):
+        return True
+    words = {w for p in places for w in p.split()}
+    if any(_close(t, w) for t in local for w in words):
+        return True
+    compact = "".join(local)  # "banjara hills" and "banjarahills" are the same place
+    for p in places:
+        pc = p.replace(" ", "")
+        if len(compact) >= 5 and len(pc) >= 5 and (compact in pc or pc in compact or _close(compact, pc)):
+            return True
+    return False
+
+
 def area_match(biz: Business, area: str) -> str:
     """'listed area' (one of the owner's chosen areas) > 'address' > 'same city' > ''."""
     tokens = _area_tokens(area)
     if not tokens:
         return ""
     city = _norm(biz.city)
-    local = [t for t in tokens if t != city] or tokens
-    listed = " | ".join(_norm(a) for a in (biz.areas or []))
-    if listed and any(t in listed for t in local):
+    local = [t for t in tokens if t != city]
+    if not local:  # the customer gave only the city
+        return "same city" if city else ""
+    listed = [_norm(a) for a in (biz.areas or []) if _norm(a)]
+    if listed and _place_hit(local, listed):
         return "listed area"
-    if any(t in _norm(biz.address) for t in local):
+    if _place_hit(local, [_norm(biz.address)]):
         return "address"
     if city and any(t == city or t in city for t in tokens):
         return "same city"
     return ""
+
+
+def _synonyms() -> dict[str, list[str]]:
+    """shared/config/search_synonyms.json: everyday word -> catalog words. Missing or broken file = no synonyms."""
+    try:
+        data = load_json_config("search_synonyms")
+    except Exception:  # noqa: BLE001  (a bad hand edit must not break search)
+        log.warning("search_synonyms.json missing or invalid; searching without synonyms")
+        return {}
+    out: dict[str, list[str]] = {}
+    for key, vals in (data or {}).items():
+        if key.startswith("_") or not isinstance(vals, list):
+            continue
+        out[_norm(key)] = [w for v in vals for w in _norm(str(v)).split()]
+    return out
+
+
+def _word_hit(word: str, words: set[str]) -> bool:
+    """Whole-word match. 4+ letter words may also match a word start ('dent' -> 'dental', 'haircuts' ->
+    'haircut'), but never the middle of a word, so 'car' no longer matches 'healthcare'."""
+    if word in words:
+        return True
+    if len(word) < 4:
+        return False
+    return any(len(x) >= 4 and (x.startswith(word) or (word.startswith(x) and len(x) >= len(word) - 1))
+               for x in words)
 
 
 def _limit(bucket: str, limit: int, per: int) -> None:
@@ -151,7 +250,7 @@ def _summary(biz: Business) -> dict:
     return {
         "slug": biz.slug, "name": biz.name, "type": biz.business_type, "category": biz.category,
         "area": (biz.areas or [biz.city])[0], "search_areas": biz.areas or [],
-        "address": ", ".join(x for x in [biz.address, biz.city] if x), "city": biz.city, "phone": biz.phone,
+        "address": engine.full_address(biz), "city": biz.city, "phone": biz.phone,
         "hours": f"{label_12h(biz.open_time)} – {label_12h(biz.close_time)}",
         "open_days": biz.working_days or [], "booking_page": f"{s.base_url}/{biz.slug}",
     }
@@ -174,28 +273,35 @@ def build_server() -> MCPServer:
                     "note": "Ask the customer for their current area/locality and city, then search again with it "
                             "as `area`. If they named a specific business, use find_business."}
         words = [w for w in _norm(query).split() if len(w) > 1]
+        syn = _synonyms() if words else {}
+        wanted = [{w, *syn.get(w, [])} for w in words]  # each search word with its synonyms
         rank = {"listed area": 0, "address": 1, "same city": 2}
         with session_factory()() as db:
             rows = db.scalars(_visible_query(now)).all()
-            svc_names: dict[int, list[str]] = {}
+            extra: dict[int, list[str]] = {}  # service names and staff roles, per business
             if words and rows:
-                from dbhandlers.models import Service
-
+                ids = [b.id for b in rows]
                 for bid, name in db.execute(select(Service.business_id, Service.name).where(
-                        Service.business_id.in_([b.id for b in rows]), Service.shown.is_(True))).all():
-                    svc_names.setdefault(bid, []).append(_norm(name))
+                        Service.business_id.in_(ids), Service.shown.is_(True))).all():
+                    extra.setdefault(bid, []).append(_norm(name))
+                for bid, role in db.execute(select(Staff.business_id, Staff.role).where(
+                        Staff.business_id.in_(ids), Staff.shown.is_(True))).all():
+                    extra.setdefault(bid, []).append(_norm(role))
             found = []
             for b in rows:
                 where = area_match(b, area)
                 if not where:
                     continue
+                hits = 0
                 if words:
-                    hay = " ".join([_norm(b.name), _norm(b.business_type), _norm(b.category)] + svc_names.get(b.id, []))
-                    if not any(w in hay for w in words):
+                    hay = set(" ".join([_norm(b.name), _norm(b.business_type), _norm(b.category)]
+                                       + extra.get(b.id, [])).split())
+                    hits = sum(1 for alts in wanted if any(_word_hit(a, hay) for a in alts))
+                    if not hits:
                         continue
-                found.append((rank[where], where, b))
-            found.sort(key=lambda x: x[0])
-            out = [{**_summary(b), "match": where} for _, where, b in found[:limit]]
+                found.append((rank[where], -hits, where, b))
+            found.sort(key=lambda x: (x[0], x[1]))  # nearest first, then most search words matched
+            out = [{**_summary(b), "match": where} for _, _, where, b in found[:limit]]
         log.info("mcp search results=%s", len(out))
         return {"businesses": out, "count": len(out),
                 "area_matched": any(x["match"] != "same city" for x in out),
@@ -243,16 +349,28 @@ def build_server() -> MCPServer:
         with session_factory()() as db:
             biz = _visible_business(db, slug, now)
             data = public_business(db, biz, now)
+            shifts = {st.id: st for st in db.scalars(select(Staff).where(Staff.business_id == biz.id)).all()}
             db.commit()
+        staff = []
+        for s in data["staff"]:
+            entry = {"id": str(s["id"]), "name": s["name"], "role": s["role"]}
+            st = shifts.get(s["id"]) if s["id"] != "any" else None
+            if st is not None:  # shifts and breaks explain gaps in the free times
+                entry.update(working_days=st.working_days or [], hours=f"{st.start_time}–{st.end_time}",
+                             break_time=(f"{st.break_start}–{st.break_end}" if st.break_start and st.break_end
+                                         else None))
+            staff.append(entry)
+        deposit = ({"required": True, "percent": data["depositPercent"],
+                    "full_refund_if_cancelled_hours_before": data["refundWindowHours"]}
+                   if data["depositEnabled"] else {"required": False})
         return {
             **_summary(biz),
             "services": [{"id": s["id"], "name": s["name"], "minutes": s["minutes"], "price_inr": s["price"]}
                          for s in data["services"]],
             "prices_shown": data["prices"], "multiple_services_per_booking": data["allowMultiple"],
-            "staff": [{"id": str(s["id"]), "name": s["name"], "role": s["role"]} for s in data["staff"]],
+            "staff": staff,
             "booking_window": data["window"], "closed_dates": data["closedDates"],
-            "deposit": {"required": data["depositEnabled"], "percent": data["depositPercent"],
-                        "full_refund_if_cancelled_hours_before": data["refundWindowHours"]},
+            "deposit": deposit,
             "policies": data["terms"],
         }
 
@@ -262,20 +380,29 @@ def build_server() -> MCPServer:
         _limit("availability", 120, 60)
         now = utcnow()
         d = _parse_date(date)
+        ids = _service_ids(service_ids)
         with session_factory()() as db:
             biz = _visible_business(db, slug, now)
             try:
-                data = engine.availability(db, biz, [int(x) for x in service_ids], str(staff or "any"), d, now)
+                data = engine.availability(db, biz, ids, str(staff or "any"), d, now)
             except AppError as e:
-                raise ToolError(e.message)
+                raise ToolError(_explain(db, biz, e, ids, d))
             db.commit()
         if data.get("outside_window"):
-            return {"date": d.isoformat(), "slots": [], "note": "Outside the 2-month booking window."}
+            lo, hi = engine.window(now)
+            return {"date": d.isoformat(), "slots": [], "note": engine.outside_window_message(d, lo, hi)}
         if data.get("closed"):
             return {"date": d.isoformat(), "slots": [], "note": "The business is closed on this date."}
         slots = data["slots"]
-        note = "" if slots else ("This staff member is unavailable on this date; try 'any' or another date."
-                                 if str(staff) != "any" else "No free times on this date; try another day.")
+        if data.get("too_long"):
+            who = "this staff member's" if str(staff or "any") != "any" else "the"
+            note = (f"These services take {_hours_text(data['duration_min'])} in total, but {who} longest "
+                    f"uninterrupted working period here is {_hours_text(data['longest_window_min'])} (shifts and "
+                    "breaks split the day), so this can't be booked online on any day. Suggest the customer "
+                    "contacts the business directly, or books fewer services at once.")
+        else:
+            note = "" if slots else ("This staff member is unavailable on this date; try 'any' or another date."
+                                     if str(staff) != "any" else "No free times on this date; try another day.")
         return {"date": d.isoformat(), "slots": [{"time": s["time"], "label": s["label"], "period": s["period"]}
                                                  for s in slots], "note": note}
 
@@ -288,10 +415,11 @@ def build_server() -> MCPServer:
         _limit("book", 30, 600)
         now = utcnow()
         d = _parse_date(date)
+        ids = _service_ids(service_ids)
         s = get_settings()
         with session_factory()() as db:
             biz = _visible_business(db, slug, now)
-            nb = engine.NewBooking(service_ids=[int(x) for x in service_ids], staff=str(staff or "any"), date=d,
+            nb = engine.NewBooking(service_ids=ids, staff=str(staff or "any"), date=d,
                                    time=(time or "").strip(), name=customer_name, email=customer_email,
                                    phone=customer_phone, note=(note or "")[:500], source="ai")
             try:
@@ -299,13 +427,13 @@ def build_server() -> MCPServer:
                 payment = engine.after_create(db, biz, b, token, now)
             except AppError as e:
                 db.rollback()
-                raise ToolError(e.message)
+                raise ToolError(_explain(db, biz, e, ids, d))
             view = engine.booking_public_view(db, biz, b)
             db.commit()
         log.info("mcp booking created business=%s booking=%s status=%s", biz.id, view["code"], view["status"])
         result = {
             "booking_code": view["code"], "status": view["status_label"], "business": biz.name,
-            "address": ", ".join(x for x in [biz.address, biz.city] if x), "business_phone": biz.phone,
+            "address": engine.full_address(biz), "business_phone": biz.phone,
             "date": view["date"], "time": view["time"], "time_label": label_12h(view["time"]),
             "staff": view["staff"], "services": [x["name"] for x in view["services"]],
             "manage_link": f"{s.base_url}/manage?token={token}",

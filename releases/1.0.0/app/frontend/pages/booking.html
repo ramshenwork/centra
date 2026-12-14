@@ -65,7 +65,7 @@
         <section class="page" id="page-2">
           <div class="section-head"><div><h3>Who would you like to see?</h3><p>Choose a team member or let us find the best fit.</p></div><span class="pill">Step 2 of 5</span></div>
           <div class="staff-grid" id="staff-list"></div>
-          <div class="note">Only active staff who offer your selected services are listed.</div>
+          <div class="note">Choose a team member, or “Any available” for the earliest free time.</div>
           <div class="btn-row"><button class="btn secondary" data-back="1">Back</button><button class="btn primary" id="to-date">Choose a date →</button></div>
         </section>
         <section class="page" id="page-3">
@@ -191,6 +191,7 @@ async function loadSlots(){const wrap=$("slots-wrap");if(!state.date){wrap.inner
  wrap.innerHTML='<div class="note">Checking available times…</div>';
  try{const r=await Centra.get(`/api/public/businesses/${encodeURIComponent(BUSINESS.slug)}/availability?date=${state.date}&services=${state.services.join(",")}&staff=${encodeURIComponent(state.staff)}`);
   if(r.closed){wrap.innerHTML='<div class="alert">This business is closed on the selected date. Please choose another day.</div>';state.slots=[];return}
+  if(r.too_long){wrap.innerHTML=`<div class="alert">The selected services take ${escapeHTML(durationText(r.duration_min))} in total, longer than the longest uninterrupted working period (${escapeHTML(durationText(r.longest_window_min))}). They can't be booked online together on any day. Please choose fewer services or contact the business directly.</div>`;state.slots=[];return}
   const prev=state.slot;state.slots=r.slots;renderSlots(prev)}catch(e){wrap.innerHTML=`<div class="alert">${escapeHTML(e.message)}</div>`}}
 function renderSlots(prevSlot){const wrap=$("slots-wrap"),slots=state.slots;let lost="";
  if(prevSlot&&!slots.some(s=>s.time===prevSlot)){state.slot=null;$("to-details").disabled=true;updateSummary();
