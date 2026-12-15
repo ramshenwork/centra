@@ -111,6 +111,10 @@ def _set_live_status(db: Session, b: Booking, target: str, now: datetime) -> str
         b.cancelled_at = None
     if (reinstating or target == "confirmed") and b.deposit_status in ("pending", "expired"):
         b.deposit_status = "not_required"    # a deposit that was never collected
+    if target == "confirmed" and b.deposit_status == "claimed":
+        b.deposit_status = "paid"            # confirming a UPI deposit the customer marked paid = received
+    if reinstating and b.deposit_status == "refund_due":
+        b.deposit_status = "paid"            # brought back before the refund was sent: the deposit stands
     if cur == "no_show" and target in ("confirmed", "completed") and b.deposit_status == "forfeited":
         b.deposit_status = "paid"
     if target == "no_show" and b.deposit_status == "paid":

@@ -24,8 +24,10 @@ from dbhandlers.database import get_db, session_factory, utcnow
 from dbhandlers.models import (
     Booking, Closure, Customer, Notification, Service, Staff, StaffLeave,
 )
+from middlewares.rate_limit import limit_ip
+from services.auth import phone_verify
 from services.auth.sessions import current_user
-from services.booking import engine, status_change
+from services.booking import engine, status_change, upi
 from services.business.access import Ctx, business_for_user, owned, owner_ctx
 from services.business.areas import areas_limit, clean_areas
 from services.business import customer_lookup
@@ -56,6 +58,8 @@ class ProfileIn(BaseModel):
 
 class SettingsIn(BaseModel):
     showPricing: bool | None = None
+    upiId: str | None = None
+    upiName: str | None = None
     allowMultiple: bool | None = None
     deposits: bool | None = None
     depositPercent: int | None = None
@@ -161,6 +165,7 @@ def save_profile(body: ProfileIn, ctx: Ctx = Depends(owner_ctx)):
     if not days:
         raise bad_request("Choose at least one working day.")
     biz.slug = check_slug(ctx.db, body.slug, biz.id)
+    phone_verify.enforce(ctx.db, biz, body.phone)  # one number per business; verified if required
     if body.areas is not None:
         biz.areas = clean_areas(body.areas)
     biz.name, biz.city, biz.address, biz.phone = name[:120], city[:80], body.address.strip()[:255], body.phone.strip()[:32]
@@ -170,6 +175,27 @@ def save_profile(body: ProfileIn, ctx: Ctx = Depends(owner_ctx)):
     biz.working_days = sorted(set(days), key=WEEKDAYS.index)
     ctx.db.commit()
     return {"ok": True}
+
+
+class PhoneIn(BaseModel):
+    phone: str
+    code: str = ""
+
+
+@router.post("/phone/send")
+def phone_send(body: PhoneIn, request: Request, ctx: Ctx = Depends(owner_ctx)):
+    limit_ip(request, "phone-send", 10, 600)
+    phone = phone_verify.send_code(ctx.db, ctx.business, body.phone)
+    ctx.db.commit()
+    return {"ok": True, "phone": phone}
+
+
+@router.post("/phone/verify")
+def phone_confirm(body: PhoneIn, request: Request, ctx: Ctx = Depends(owner_ctx)):
+    limit_ip(request, "phone-verify", 20, 600)
+    phone = phone_verify.confirm_code(ctx.db, ctx.business, body.phone, body.code, utcnow())
+    ctx.db.commit()
+    return {"ok": True, "phone": phone, "verified": True}
 
 
 @router.post("/logo")
@@ -187,8 +213,15 @@ def save_settings(body: SettingsIn, ctx: Ctx = Depends(owner_ctx)):
         biz.show_pricing = body.showPricing
     if body.allowMultiple is not None:
         biz.allow_multiple = body.allowMultiple
+    if body.upiId is not None:
+        biz.upi_id = upi.clean_upi_id(body.upiId) if body.upiId.strip() else ""
+    if body.upiName is not None:
+        biz.upi_name = upi.clean_upi_name(body.upiName) if body.upiName.strip() else ""
     if body.deposits is not None:
         biz.deposits_enabled = body.deposits
+    if biz.deposits_enabled and not (biz.upi_id and biz.upi_name):
+        raise bad_request("Add your UPI ID and the name it's registered to before turning deposits on. "
+                          "Customers pay deposits straight to this UPI ID.", code="upi_required")
     if body.depositPercent is not None:
         if not 1 <= body.depositPercent <= 100:
             raise bad_request("Deposit percentage must be between 1 and 100.")
@@ -440,6 +473,18 @@ def manual_booking(body: ManualIn, ctx: Ctx = Depends(owner_ctx)):
 def set_status(bid: int, body: StatusIn, ctx: Ctx = Depends(owner_ctx)):
     b = owned(ctx.db, Booking, bid, ctx.business.id)
     result = status_change.change_status(ctx.db, ctx.business, b, body.status, utcnow())
+    ctx.db.commit()
+    return {"ok": True, **result}
+
+
+class DepositActionIn(BaseModel):
+    action: str  # received | not_received | refunded
+
+
+@router.post("/appointments/{bid}/deposit")
+def deposit_action(bid: int, body: DepositActionIn, ctx: Ctx = Depends(owner_ctx)):
+    b = owned(ctx.db, Booking, bid, ctx.business.id)
+    result = engine.owner_deposit_action(ctx.db, ctx.business, b, body.action, utcnow())
     ctx.db.commit()
     return {"ok": True, **result}
 

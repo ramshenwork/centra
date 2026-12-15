@@ -23,7 +23,9 @@ returns full addresses. The assistant itself judges which is nearest
 """
 from __future__ import annotations
 
+import functools
 import re
+import time as time_mod
 from datetime import date as date_cls
 from difflib import SequenceMatcher
 
@@ -68,7 +70,9 @@ Then:
    If the business needs extra details (for example the customer's address for a home visit), put them in
    create_booking's `note`.
 4. create_booking. Tell the user the booking code and give them the manage link (view, reschedule or cancel).
-   If a deposit is required, tell them the slot is held for a few minutes and they must open the link to pay.
+   If a deposit is required, it is paid by UPI straight to the business: give the user the UPI details from the
+   result (upi_link opens PhonePe / Google Pay / CRED on a phone), tell them the slot is held for 10 minutes, and
+   that after paying they must open the manage link and tap "I've paid". The business then confirms the booking.
 
 All times are 24-hour HH:MM in India time (Asia/Kolkata). Bookings can be made up to 2 months ahead.
 Only use information returned by these tools; if something is not listed, say you don't know.
@@ -238,6 +242,30 @@ def _word_hit(word: str, words: set[str]) -> bool:
                for x in words)
 
 
+def _logged(fn):
+    """One log line per tool call: tool name, outcome (ok / tool_error / crash) and time taken.
+    Arguments are not logged (they hold customer names, emails and phone numbers)."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        start, outcome = time_mod.perf_counter(), "ok"
+        try:
+            return fn(*args, **kwargs)
+        except ToolError as e:
+            outcome = "tool_error"
+            log.info("mcp tool %s refused: %s", fn.__name__, e,
+                     extra={"event": "mcp.tool_refused", "tool": fn.__name__})
+            raise
+        except Exception:
+            outcome = "crash"
+            log.exception("mcp tool %s crashed", fn.__name__, extra={"event": "mcp.tool_crash", "tool": fn.__name__})
+            raise
+        finally:
+            log.info("mcp tool %s %s", fn.__name__, outcome,
+                     extra={"event": "mcp.tool", "tool": fn.__name__, "outcome": outcome,
+                            "ms": round((time_mod.perf_counter() - start) * 1000)})
+    return wrapper
+
+
 def _limit(bucket: str, limit: int, per: int) -> None:
     try:
         rate_check(f"mcp:{bucket}", limit, per)
@@ -264,6 +292,7 @@ def build_server() -> MCPServer:
                           "current area/locality and city (ask them first). `query` is optional free text: a service "
                           "or type such as 'haircut', 'salon', 'spa', 'dental', 'car detailing', 'photography'. "
                           "If the customer names a specific business, use find_business instead.")
+    @_logged
     def search_businesses(area: str = "", query: str = "", limit: int = 10) -> dict:
         _limit("search", 120, 60)
         now = utcnow()
@@ -311,6 +340,7 @@ def build_server() -> MCPServer:
     @mcp.tool(description="Find a business the customer NAMED (spelling mistakes and partial names are fine). "
                           "Optionally pass the customer's `area` to narrow it down. Returns status 'found', "
                           "'ambiguous' (ask the customer which area) or 'not_found'.")
+    @_logged
     def find_business(name: str, area: str = "") -> dict:
         _limit("find", 120, 60)
         now = utcnow()
@@ -341,6 +371,7 @@ def build_server() -> MCPServer:
     @mcp.tool(description="Get one business's services (use the ids when checking availability or booking), "
                           "durations, prices (only if the business shows them), staff, opening hours, closed "
                           "dates in the booking window and deposit/cancellation rules.")
+    @_logged
     def get_business(slug: str) -> dict:
         _limit("business", 120, 60)
         now = utcnow()
@@ -376,6 +407,7 @@ def build_server() -> MCPServer:
 
     @mcp.tool(description="Free start times for the chosen services on a date (YYYY-MM-DD, India time). "
                           "staff is a staff id from get_business, or 'any'. Times are 24-hour HH:MM.")
+    @_logged
     def check_availability(slug: str, service_ids: list[int], date: str, staff: str = "any") -> dict:
         _limit("availability", 120, 60)
         now = utcnow()
@@ -410,6 +442,7 @@ def build_server() -> MCPServer:
                           "date, time and staff, and given their name, email and phone. date is YYYY-MM-DD and "
                           "time is HH:MM (24-hour, India time) and must be one of the times from "
                           "check_availability. Returns the booking code and a manage link for the customer.")
+    @_logged
     def create_booking(slug: str, service_ids: list[int], date: str, time: str, customer_name: str,
                        customer_email: str, customer_phone: str, staff: str = "any", note: str = "") -> dict:
         _limit("book", 30, 600)
@@ -430,7 +463,8 @@ def build_server() -> MCPServer:
                 raise ToolError(_explain(db, biz, e, ids, d))
             view = engine.booking_public_view(db, biz, b)
             db.commit()
-        log.info("mcp booking created business=%s booking=%s status=%s", biz.id, view["code"], view["status"])
+        log.info("mcp booking created business=%s booking=%s status=%s", biz.id, view["code"], view["status"],
+                 extra={"event": "mcp.booking_created", "business_id": biz.id, "booking": view["code"]})
         result = {
             "booking_code": view["code"], "status": view["status_label"], "business": biz.name,
             "address": engine.full_address(biz), "business_phone": biz.phone,
@@ -440,8 +474,13 @@ def build_server() -> MCPServer:
         }
         if payment:
             result["deposit_due_inr"] = payment["amount"] / 100
-            result["next_step"] = ("A deposit is required. The slot is held for a few minutes: the customer must "
-                                   "open the manage link now and pay the deposit to confirm.")
+            result["deposit_upi"] = {"upi_id": payment["upi_id"], "payee": payment["payee"],
+                                     "note": payment["note"], "upi_link": payment["upi_link"]}
+            result["next_step"] = (f"A deposit of ₹{payment['amount'] / 100:,.2f} is required, paid by UPI straight to "
+                                   f"{payment['payee']} ({payment['upi_id']}). The slot is held for 10 minutes. The "
+                                   "customer pays in any UPI app (upi_link opens it on a phone), then opens the "
+                                   "manage link and taps \"I've paid\". The business confirms once the money "
+                                   "arrives; until then the booking is not confirmed.")
         else:
             result["next_step"] = "Confirmed. The customer can view, reschedule or cancel with the manage link."
         return result

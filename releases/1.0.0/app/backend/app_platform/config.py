@@ -80,6 +80,12 @@ class Settings:
     booking_window_months: int
     timezone: str
     test_otp_code: str
+    log_format: str = "text"
+    phone_verify_required: bool = False
+    whatsapp_token: str = ""
+    whatsapp_phone_number_id: str = ""
+    whatsapp_template_name: str = ""
+    whatsapp_template_lang: str = "en"
     extra: dict = field(default_factory=dict)
 
     @property
@@ -136,6 +142,12 @@ def _build_settings(env: dict[str, str]) -> Settings:
         booking_window_months=int(get("BOOKING_WINDOW_MONTHS", "2")),
         timezone=get("TIMEZONE", "Asia/Kolkata"),
         test_otp_code=test_otp,
+        log_format=get("LOG_FORMAT", "json" if is_prod else "text").lower(),
+        phone_verify_required=_bool(get("PHONE_VERIFY_REQUIRED"), False),
+        whatsapp_token=get("WHATSAPP_TOKEN"),
+        whatsapp_phone_number_id=get("WHATSAPP_PHONE_NUMBER_ID"),
+        whatsapp_template_name=get("WHATSAPP_TEMPLATE_NAME"),
+        whatsapp_template_lang=get("WHATSAPP_TEMPLATE_LANG", "en"),
     )
 
 

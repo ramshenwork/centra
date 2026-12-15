@@ -1,9 +1,10 @@
 """
 services/auth/otp.py
 --------------------
-Email one-time codes, shared by sign-up, forgot password and "Manage my
-booking" recovery. Phone OTP is parked; when it is added it becomes a
-second delivery channel here, not a copy of this file.
+One-time codes, shared by sign-up, forgot password and "Manage my
+booking" recovery (sent by email), and business phone verification (sent
+on WhatsApp by services/auth/phone_verify.py). The channel only changes
+how the code is delivered; the rules below are the same for both.
 
 TESTING MODE: when TEST_OTP_CODE is set (e.g. 454545), every code issued
 is that fixed code, for every email and every purpose. Anyone who knows it
@@ -40,7 +41,7 @@ MAX_SENDS_PER_HOUR = 5
 MAX_WRONG = 5
 
 
-def issue_otp(db: Session, purpose: str, target: str, ref: str = "") -> str:
+def issue_otp(db: Session, purpose: str, target: str, ref: str = "", what: str = "email") -> str:
     now = utcnow()
     recent = db.scalars(
         select(OtpCode)
@@ -52,7 +53,7 @@ def issue_otp(db: Session, purpose: str, target: str, ref: str = "") -> str:
         wait = int((recent[0].created_at + RESEND_COOLDOWN - now).total_seconds()) + 1
         raise too_many(f"Please wait {wait} seconds before requesting another code.", retry_after=wait)
     if len(recent) >= MAX_SENDS_PER_HOUR:
-        raise too_many("Too many codes requested for this email. Try again in an hour.")
+        raise too_many(f"Too many codes requested for this {what}. Try again in an hour.")
     for old in recent:
         if old.consumed_at is None:
             old.consumed_at = now
@@ -63,7 +64,7 @@ def issue_otp(db: Session, purpose: str, target: str, ref: str = "") -> str:
     return code
 
 
-def verify_otp(db: Session, purpose: str, target: str, code: str, ref: str = "") -> None:
+def verify_otp(db: Session, purpose: str, target: str, code: str, ref: str = "", channel: str = "email") -> None:
     """Raises AppError on any failure. Commits wrong-attempt counts itself."""
     now = utcnow()
     otp = db.scalars(
@@ -83,6 +84,6 @@ def verify_otp(db: Session, purpose: str, target: str, code: str, ref: str = "")
         db.commit()
         if left <= 0:
             raise bad_request("Too many wrong codes. Request a new one.", code="otp_locked")
-        raise AppError(400, "otp_wrong", "That code doesn't match. Check the email and try again.", attempts_left=left)
+        raise AppError(400, "otp_wrong", f"That code doesn't match. Check the {channel} and try again.", attempts_left=left)
     otp.consumed_at = now
     db.flush()

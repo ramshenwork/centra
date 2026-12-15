@@ -1,7 +1,8 @@
 /*
  * CENTRA browser helper, shared by every page.
  * - Centra.api(): JSON calls with the X-Centra header the server requires on changes (CSRF guard).
- *   Errors are thrown as {status, code, message, extra} with a message written for people.
+ *   Errors are thrown as {status, code, message, ref, extra} with a message written for people; server
+ *   errors (5xx) end with "(ref xxxxxxxx)", the request id to search for in the logs.
  * - Centra.pay(): opens Razorpay Checkout for an order created by the server, then hands the result
  *   back to the server to verify. With mock payments (development only) it shows a confirm box instead.
  */
@@ -17,8 +18,11 @@
     try { data = await res.json(); } catch (e) { data = null; }
     if (!res.ok) {
       const err = (data && data.error) || {};
-      const { code, message, ...extra } = err;
-      throw { status: res.status, code: code || "error", message: message || "Something went wrong. Please try again.", extra };
+      const { code, message, ref, ...extra } = err;
+      const rid = ref || res.headers.get("X-Request-Id") || "";
+      let text = message || "Something went wrong. Please try again.";
+      if (res.status >= 500 && rid && !text.includes(rid)) text += ` (ref ${rid})`;  // quote this ref to trace the failure
+      throw { status: res.status, code: code || "error", message: text, ref: rid, extra };
     }
     return data;
   }

@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app_platform.config import DATA_DIR, FRONTEND_DIR, get_settings
 from app_platform.errors import AppError
-from app_platform.logger import get_logger, setup_logging
+from app_platform.logger import get_logger, request_id_var, setup_logging
 from dbhandlers.database import create_all, init_engine
 from middlewares.security import SecurityMiddleware
 
@@ -56,12 +56,19 @@ def create_app(database_url: str | None = None) -> FastAPI:
                   redoc_url=None, openapi_url=None if s.is_production else "/api/openapi.json", lifespan=lifespan)
     app.add_middleware(SecurityMiddleware)
 
+    def _ref(request: Request) -> str:
+        return getattr(request.state, "request_id", "-")
+
     @app.exception_handler(AppError)
-    async def app_error(_: Request, exc: AppError):
-        return JSONResponse({"error": {"code": exc.code, "message": exc.message, **exc.extra}}, status_code=exc.status)
+    async def app_error(request: Request, exc: AppError):
+        if exc.status >= 500:
+            log.warning("%s: %s", exc.code, exc.message, extra={"event": "app.error", "code": exc.code,
+                                                                "path": request.url.path})
+        return JSONResponse({"error": {"code": exc.code, "message": exc.message, **exc.extra, "ref": _ref(request)}},
+                            status_code=exc.status)
 
     @app.exception_handler(RequestValidationError)
-    async def validation_error(_: Request, exc: RequestValidationError):
+    async def validation_error(request: Request, exc: RequestValidationError):
         msg = "Some details are missing or invalid. Please check the form."
         for err in exc.errors():
             loc = [str(x) for x in err.get("loc", [])]
@@ -69,14 +76,23 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 if field in loc:
                     msg = text
                     break
-        return JSONResponse({"error": {"code": "invalid", "message": msg}}, status_code=400)
+        fields = ",".join(".".join(str(x) for x in e.get("loc", [])) for e in exc.errors())[:200]
+        log.info("invalid input fields=%s", fields, extra={"event": "http.invalid", "path": request.url.path})
+        return JSONResponse({"error": {"code": "invalid", "message": msg, "ref": _ref(request)}}, status_code=400)
 
     @app.exception_handler(Exception)
     async def unexpected(request: Request, exc: Exception):
-        log.exception("unhandled error path=%s", request.url.path)
-        return JSONResponse({"error": {"code": "server_error",
-                                       "message": "Something went wrong on our side. Please try again."}},
-                            status_code=500)
+        ref = _ref(request)
+        # This handler runs outside the request middleware, so the request id is restored here.
+        token = request_id_var.set(ref)
+        try:
+            log.error("unhandled error %s %s", request.method, request.url.path, exc_info=exc,
+                      extra={"event": "app.crash", "path": request.url.path})
+        finally:
+            request_id_var.reset(token)
+        return JSONResponse({"error": {"code": "server_error", "ref": ref,
+                                       "message": f"Something went wrong on our side (ref {ref}). Please try again."}},
+                            status_code=500, headers={"X-Request-Id": ref})
 
     from services.auth.router import router as auth_router
     from services.booking.router import router as public_router

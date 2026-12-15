@@ -1,8 +1,13 @@
 """
 middlewares/security.py
 -----------------------
-- Request logging with a request id (method, path, status, time). Query
-  strings are never logged because manage links carry secret tokens.
+- Request id: every request gets one (8 hex characters). It is stored in
+  app_platform.logger.request_id_var, so every log line written while the
+  request runs carries it, on request.state.request_id (for the error
+  handlers' "ref"), and in the X-Request-Id response header.
+- One summary line per request (event "http.request": method, path,
+  status, ms). Query strings are never logged because manage links carry
+  secret tokens.
 - CSRF guard: every state-changing /api/ call must send the header
   "X-Centra: 1". Browsers won't let another site add that header to a
   request, so a malicious page can't use the owner's cookie. Razorpay's
@@ -19,7 +24,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from app_platform.logger import get_logger
+from app_platform.logger import get_logger, request_id_var
 
 log = get_logger("http")
 
@@ -41,13 +46,21 @@ CSP = (
 class SecurityMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         rid = secrets.token_hex(4)
+        token = request_id_var.set(rid)
+        request.state.request_id = rid
+        try:
+            return await self._handle(request, call_next, rid)
+        finally:
+            request_id_var.reset(token)
+
+    async def _handle(self, request: Request, call_next, rid: str):
         start = time.perf_counter()
         path = request.url.path
         if (request.method in UNSAFE and path.startswith("/api/")
                 and not path.startswith(CSRF_EXEMPT) and request.headers.get("x-centra") != "1"):
-            log.warning("csrf header missing rid=%s path=%s", rid, path)
-            return JSONResponse({"error": {"code": "csrf", "message": "Please refresh the page and try again."}},
-                                status_code=403)
+            log.warning("csrf header missing path=%s", path, extra={"event": "http.csrf_blocked"})
+            return JSONResponse({"error": {"code": "csrf", "message": "Please refresh the page and try again.",
+                                           "ref": rid}}, status_code=403, headers={"X-Request-Id": rid})
         response = await call_next(request)
         response.headers["X-Request-Id"] = rid
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -59,5 +72,8 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             response.headers.setdefault("Cache-Control", "no-store")
         ms = (time.perf_counter() - start) * 1000
         if not path.startswith(("/static/", "/uploads/")):
-            log.info("rid=%s %s %s %s %.0fms", rid, request.method, path, response.status_code, ms)
+            level = 30 if response.status_code >= 500 else 20  # WARNING for server errors, else INFO
+            log.log(level, "%s %s %s %.0fms", request.method, path, response.status_code, ms,
+                    extra={"event": "http.request", "method": request.method, "path": path,
+                           "status": response.status_code, "ms": round(ms)})
         return response

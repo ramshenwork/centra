@@ -30,6 +30,9 @@ def app_client(tmp_path, monkeypatch):
     import services.auth.email_sender as es
     monkeypatch.setattr(es, "DATA_DIR", tmp_path)
     es.DEV_SENT.clear()
+    import services.auth.whatsapp_sender as ws
+    monkeypatch.setattr(ws, "DATA_DIR", tmp_path)
+    ws.DEV_SENT.clear()
     from middlewares import rate_limit
     rate_limit.reset_all()
     from fastapi.testclient import TestClient
@@ -50,11 +53,17 @@ def last_code(email: str) -> str:
     raise AssertionError(f"no code emailed to {email}")
 
 
+def test_phone(slug: str) -> str:
+    """A distinct mobile number per test business (one phone number may belong to only one business)."""
+    import zlib
+    return f"+91 9{zlib.crc32(slug.encode()) % 1_000_000_000:09d}"
+
+
 def wizard_state(slug: str, plan: str = "Base", meta: str = "", staff: list | None = None,
-                 name: str = "Test Salon", areas: list | None = None) -> dict:
+                 name: str = "Test Salon", areas: list | None = None, phone: str | None = None) -> dict:
     return {
         "business": {"category": "Beauty & Wellness", "type": "Salon", "name": name, "slug": slug,
-                     "address": "1 Road", "city": "Hyderabad", "areas": areas or ["Madhapur"], "phone": "+91 9876543210", "whatsapp": "",
+                     "address": "1 Road", "city": "Hyderabad", "areas": areas or ["Madhapur"], "phone": phone or test_phone(slug), "whatsapp": "",
                      "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], "open": "09:00", "close": "19:00"},
         "services": {"selected": ["Hair Trimming", "Manicure"], "showAll": False,
                      "showPricing": True, "prices": {"Hair Trimming": "500", "Manicure": "800"}, "custom": [],

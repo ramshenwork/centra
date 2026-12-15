@@ -116,7 +116,8 @@ def test_new_columns_added_to_an_existing_database(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
     config.reset_settings_cache()
     database.init_engine()
-    assert database.create_all() == ["businesses.areas"]
+    assert database.create_all() == ["businesses.areas", "businesses.upi_id", "businesses.upi_name",
+                                    "businesses.phone_verified_at"]
     assert "areas" in [c["name"] for c in inspect(database.get_engine()).get_columns("businesses")]
     assert database.create_all() == []  # second start: nothing to add
     config.reset_settings_cache()

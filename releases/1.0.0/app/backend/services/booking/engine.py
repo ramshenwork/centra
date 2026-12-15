@@ -49,6 +49,7 @@ from services.booking.availability import (
     DayInput, StaffDay, compute_slots, interval_and_duration, longest_window, pick_staff, to_min,
 )
 from services.business.closures import closed_by_rules
+from services.booking import upi
 from services.payments import gateway
 
 log = get_logger("booking")
@@ -62,6 +63,8 @@ STATUS_LABELS = {
 DEPOSIT_LABELS = {
     "not_required": "Not required", "pending": "Pending", "paid": "Paid", "refunded": "Refunded",
     "forfeited": "Forfeited", "expired": "Expired",
+    # UPI deposits (paid straight to the business, confirmed by the owner):
+    "claimed": "Paid by customer: check UPI", "refund_due": "Refund due", "not_received": "Not received",
 }
 _locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
 _locks_guard = threading.Lock()
@@ -116,6 +119,7 @@ def expire_holds(db: Session, business_id: int, now: datetime) -> None:
     rows = db.scalars(select(Booking).where(
         Booking.business_id == business_id, Booking.status == "awaiting_payment",
         Booking.hold_expires_at <= now,
+        Booking.deposit_status != "claimed",  # customer says they paid by UPI: only the owner can release it
     )).all()
     for b in rows:
         b.status = "expired"
@@ -125,8 +129,11 @@ def expire_holds(db: Session, business_id: int, now: datetime) -> None:
 
 
 def _blocking_filter(now: datetime):
+    # An unpaid hold blocks its slot until the hold expires. Once the customer says they've paid by UPI
+    # ("claimed"), the hold no longer expires and the slot stays blocked until the owner answers.
     return or_(Booking.status.in_(BLOCKING),
-               (Booking.status == "awaiting_payment") & (Booking.hold_expires_at > now))
+               (Booking.status == "awaiting_payment") & (Booking.hold_expires_at > now),
+               (Booking.status == "awaiting_payment") & (Booking.deposit_status == "claimed"))
 
 
 def bookable_services(db: Session, biz: Business, ids: list[int], d: date) -> list[Service]:
@@ -342,7 +349,8 @@ def create_booking(db: Session, biz: Business, nb: NewBooking, now: datetime) ->
         start_utc = local_to_utc(nb.date, nb.time)
         end_utc = start_utc + timedelta(minutes=duration)
         customer = _upsert_customer(db, biz, name, email, phone)
-        deposit = math.ceil(total * biz.deposit_percent / 100) if (biz.deposits_enabled and total > 0) else 0
+        takes_deposits = biz.deposits_enabled and bool(biz.upi_id)  # deposits need somewhere to be paid
+        deposit = math.ceil(total * biz.deposit_percent / 100) if (takes_deposits and total > 0) else 0
         if nb.source == "manual":
             status = nb.status or "confirmed"
             if status not in ("confirmed", "requested", "awaiting_payment"):
@@ -364,7 +372,9 @@ def create_booking(db: Session, biz: Business, nb: NewBooking, now: datetime) ->
         token = manage_token(b)
         db.add(b)
         db.flush()
-    log.info("booking created business=%s booking=%s status=%s customer=%s", biz.id, b.code, status, mask_email(email))
+    log.info("booking created business=%s booking=%s status=%s customer=%s", biz.id, b.code, status, mask_email(email),
+             extra={"event": "booking.created", "business_id": biz.id, "booking": b.code, "status": status,
+                    "source": nb.source, "deposit_paise": deposit})
     return b, token
 
 
@@ -415,29 +425,106 @@ def booking_by_token(db: Session, token: str, now: datetime) -> Booking:
 
 # ------------------------------------------------------------------ deposits
 def deposit_order(db: Session, biz: Business, b: Booking, now: datetime) -> dict:
-    """Creates (or reuses) a Razorpay order for an awaiting-payment booking."""
+    """
+    UPI payment details for an awaiting-payment booking: the business's UPI id, the amount, a UPI app
+    link and a QR code. The customer pays in their UPI app, then calls claim_deposit ("I've paid").
+    (Deposits used to be Razorpay orders; that path is no longer used for deposits.)
+    """
     if b.status != "awaiting_payment" or not b.deposit_paise:
         raise bad_request("This booking doesn't need a payment.")
-    if b.hold_expires_at and b.hold_expires_at <= now:
+    if b.deposit_status == "pending" and b.hold_expires_at and b.hold_expires_at <= now:
         b.status, b.deposit_status = "expired", "expired"
         db.flush()
         raise AppError(410, "hold_expired", "The slot hold expired. Please book again.")
-    existing = db.scalars(select(Payment).where(Payment.booking_id == b.id, Payment.status == "created")).first()
-    if existing:
-        order_id = existing.order_id
-    else:
-        hold_until = int((b.start_at - datetime(1970, 1, 1)).total_seconds())
-        order_id = gateway.create_order(
-            b.deposit_paise, receipt=b.code, notes={"kind": "deposit", "booking": b.code, "business": str(biz.id)},
-            transfers=gateway.route_transfers(biz.linked_account_id, b.deposit_paise, hold_until),
-        )
-        db.add(Payment(business_id=biz.id, kind="deposit", booking_id=b.id, order_id=order_id,
-                       amount_paise=b.deposit_paise,
-                       payout_status="route_held" if gateway.route_transfers(biz.linked_account_id, 1, 0) else "manual_pending"))
-        db.flush()
-    return {"order_id": order_id, "amount": b.deposit_paise, "currency": "INR", "key": gateway.public_key(),
-            "name": biz.name, "description": f"Deposit for booking {b.code}", "mock": gateway.is_mock(),
+    if not biz.upi_id:
+        raise bad_request("This business isn't taking deposits right now. Please contact it directly.",
+                          code="deposits_unavailable")
+    payee = biz.upi_name or biz.name
+    link = upi.pay_link(biz.upi_id, payee, b.deposit_paise, f"CENTRA {b.code}")
+    return {"method": "upi", "amount": b.deposit_paise, "amount_inr": b.deposit_paise / 100, "currency": "INR",
+            "upi_id": biz.upi_id, "payee": payee, "note": f"CENTRA {b.code}", "upi_link": link,
+            "qr": upi.qr_data_uri(link), "name": biz.name, "description": f"Deposit for booking {b.code}",
+            "claimed": b.deposit_status == "claimed",
             "hold_expires_at": b.hold_expires_at.isoformat() + "Z" if b.hold_expires_at else None}
+
+
+def claim_deposit(db: Session, biz: Business, b: Booking, ref: str, now: datetime) -> dict:
+    """
+    The customer says they've paid the UPI deposit. CENTRA can't see UPI payments, so the booking now
+    waits for the owner: the hold stops expiring (the slot stays blocked) and the owner is alerted.
+    """
+    ref = upi.clean_ref(ref)
+    with _business_lock(biz.id):
+        _lock_business_row(db, biz.id)
+        db.refresh(b)
+        if b.status != "awaiting_payment" or not b.deposit_paise:
+            raise bad_request("This booking isn't waiting for a payment.", code="not_awaiting_payment")
+        if b.deposit_status == "claimed":
+            return {"status": b.status, "deposit_status": b.deposit_status, "already": True}
+        if b.hold_expires_at and b.hold_expires_at <= now:
+            b.status, b.deposit_status = "expired", "expired"
+            db.flush()
+            log.info("deposit claim after hold expired booking=%s", b.code,
+                     extra={"event": "deposit.claim_late", "business_id": biz.id, "booking": b.code})
+            raise AppError(410, "hold_expired", "The 10-minute hold ended before payment was confirmed, so the slot "
+                                                "was released. If you already paid, contact the business with your "
+                                                "UPI reference so they can refund you or rebook you.")
+        b.deposit_status, b.upi_ref, b.hold_expires_at = "claimed", ref, None
+        db.flush()
+    from services.notifications.service import booking_line, notify
+
+    c = db.get(Customer, b.customer_id)
+    ref_text = f" · UPI ref {ref}" if ref else " · no UPI ref given"
+    notify(db, biz, "Payment", "Deposit to check",
+           f"Check your UPI app for ₹{b.deposit_paise / 100:,.2f}{ref_text} · " + booking_line(b, c.name, b.items),
+           email_owner=True)
+    log.info("deposit claimed booking=%s ref_given=%s", b.code, bool(ref),
+             extra={"event": "deposit.claimed", "business_id": biz.id, "booking": b.code})
+    return {"status": b.status, "deposit_status": b.deposit_status, "already": False}
+
+
+def owner_deposit_action(db: Session, biz: Business, b: Booking, action: str, now: datetime) -> dict:
+    """
+    The owner's answer about a UPI deposit:
+      received      the money arrived  -> booking confirmed, deposit paid, customer gets the confirmation
+      not_received  it didn't arrive   -> booking denied, customer emailed
+      refunded      the owner sent a due refund back -> deposit refunded
+    """
+    with _business_lock(biz.id):
+        _lock_business_row(db, biz.id)
+        db.refresh(b)
+        if action == "received":
+            if b.status != "awaiting_payment" or b.deposit_status not in ("claimed", "pending"):
+                raise bad_request("This booking isn't waiting for a deposit.", code="not_awaiting_payment")
+            b.status, b.deposit_status, b.hold_expires_at = "confirmed", "paid", None
+        elif action == "not_received":
+            if b.status != "awaiting_payment" or b.deposit_status != "claimed":
+                raise bad_request("Only a deposit the customer marked as paid can be marked not received.")
+            b.status, b.deposit_status, b.hold_expires_at, b.cancelled_at = "rejected", "not_received", None, now
+        elif action == "refunded":
+            if b.deposit_status != "refund_due":
+                raise bad_request("This booking has no refund due.")
+            b.deposit_status = "refunded"
+            if b.status == "cancelled":
+                b.status = "refunded"
+        else:
+            raise bad_request("Choose a valid action.")
+        db.flush()
+    amount = f"₹{b.deposit_paise / 100:,.2f}"
+    if action == "received":
+        send_confirmation(db, biz, b, None)
+    elif action == "not_received":
+        _email_customer(db, biz, b, f"Booking not confirmed: {biz.name}",
+                        f"{biz.name} hasn't received your deposit of {amount} for booking {b.code}, so the booking "
+                        f"isn't confirmed. If money left your account, contact {biz.name} on {biz.phone} with "
+                        "your UPI reference number.")
+    else:
+        _email_customer(db, biz, b, f"Deposit refunded: {biz.name}",
+                        f"{biz.name} has sent back your deposit of {amount} for booking {b.code} to the UPI account "
+                        "you paid from. It usually arrives within minutes; contact the business if you don't see it.")
+    log.info("owner deposit action=%s booking=%s", action, b.code,
+             extra={"event": f"deposit.{action}", "business_id": biz.id, "booking": b.code})
+    return {"status": STATUS_LABELS.get(b.status, b.status), "deposit": DEPOSIT_LABELS.get(b.deposit_status, b.deposit_status)}
 
 
 def confirm_deposit(db: Session, payment: Payment, now: datetime) -> str:
@@ -515,6 +602,8 @@ def _email_customer(db: Session, biz: Business, b: Booking, subject: str, body: 
 
 # ------------------------------------------------------------------ cancel / reschedule
 def _refund_deposit(db: Session, b: Booking) -> bool:
+    """Refunds an online (Razorpay) deposit. Returns False when there is no online payment, i.e. a UPI deposit
+    paid straight to the business: CENTRA can't move that money, so the caller marks it refund_due."""
     p = db.scalars(select(Payment).where(Payment.booking_id == b.id, Payment.status == "paid")).first()
     if p is None:
         return False
@@ -526,15 +615,20 @@ def _refund_deposit(db: Session, b: Booking) -> bool:
 def cancel_booking(db: Session, biz: Business, b: Booking, by: str, now: datetime) -> dict:
     if b.status not in ("awaiting_payment", "requested", "confirmed"):
         raise bad_request("This booking can't be cancelled any more.")
-    refunded = forfeited = False
+    refunded = forfeited = refund_due = False
     if b.deposit_status == "paid":
         hours_left = (b.start_at - now) / timedelta(hours=1)
         if by == "owner" or hours_left >= b.refund_window_hours:
             refunded = _refund_deposit(db, b)
+            refund_due = not refunded            # UPI deposit: the business must send it back
         else:
             forfeited = True
+    elif b.deposit_status == "claimed":
+        refund_due = True                        # paid (by the customer's word) but never confirmed: refund it
     if refunded:
         b.status, b.deposit_status = "refunded", "refunded"
+    elif refund_due:
+        b.status, b.deposit_status = "cancelled", "refund_due"
     elif forfeited:
         b.status, b.deposit_status = "deposit_forfeited", "forfeited"
     else:
@@ -550,11 +644,19 @@ def cancel_booking(db: Session, biz: Business, b: Booking, by: str, now: datetim
     notify(db, biz, "Cancellation", "Booking cancelled", f"{who} cancelled · " + booking_line(b, customer.name, b.items),
            email_owner=(by == "customer"))
     note = ("Your deposit will be refunded in full." if refunded else
+            f"{biz.name} will send your deposit back to the UPI account you paid from." if refund_due else
             "Because this was within the cancellation window, the deposit is not refunded." if forfeited else "")
+    if refund_due:
+        notify(db, biz, "Payment", "Refund due",
+               f"Send back ₹{b.deposit_paise / 100:,.2f} by UPI, then mark it refunded · "
+               + booking_line(b, customer.name, b.items), email_owner=True)
+    log.info("booking cancelled by=%s booking=%s", by, b.code,
+             extra={"event": "booking.cancelled", "business_id": biz.id, "booking": b.code, "by": by,
+                    "deposit": b.deposit_status})
     _email_customer(db, biz, b, f"Booking cancelled: {biz.name}",
                     f"Your booking {b.code} for {fmt_local(b.start_at)} has been cancelled. {note}".strip())
     db.flush()
-    return {"status": b.status, "refunded": refunded, "forfeited": forfeited}
+    return {"status": b.status, "refunded": refunded, "forfeited": forfeited, "refund_due": refund_due}
 
 
 def reschedule_booking(db: Session, biz: Business, b: Booking, new_date: date, new_time: str, now: datetime,
@@ -617,7 +719,8 @@ def booking_public_view(db: Session, biz: Business, b: Booking) -> dict:
         "services": [{"name": i.name, "price": i.price_paise / 100, "minutes": i.duration_min} for i in b.items],
         "staff": staff.name if staff else "Any available",
         "total": b.total_paise / 100, "deposit": b.deposit_paise / 100,
-        "deposit_status": b.deposit_status, "refund_window_hours": b.refund_window_hours,
+        "deposit_status": b.deposit_status, "deposit_label": DEPOSIT_LABELS.get(b.deposit_status, b.deposit_status),
+        "refund_window_hours": b.refund_window_hours,
         "customer": {"name": c.name, "email": c.email, "phone": c.phone} if c else None,
         "note": b.note,
         "hold_expires_at": b.hold_expires_at.isoformat() + "Z" if b.hold_expires_at else None,

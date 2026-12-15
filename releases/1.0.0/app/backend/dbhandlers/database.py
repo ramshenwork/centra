@@ -82,6 +82,10 @@ def get_engine() -> Engine:
 # every start: a column that already exists is skipped.
 ADDED_COLUMNS = [
     ("businesses", "areas", {"postgresql": "JSON NOT NULL DEFAULT '[]'::json", "sqlite": "JSON NOT NULL DEFAULT '[]'"}),
+    ("businesses", "upi_id", {"postgresql": "VARCHAR(100) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(100) NOT NULL DEFAULT ''"}),
+    ("businesses", "upi_name", {"postgresql": "VARCHAR(100) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(100) NOT NULL DEFAULT ''"}),
+    ("businesses", "phone_verified_at", {"postgresql": "TIMESTAMP NULL", "sqlite": "DATETIME NULL"}),
+    ("bookings", "upi_ref", {"postgresql": "VARCHAR(40) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(40) NOT NULL DEFAULT ''"}),
 ]
 
 

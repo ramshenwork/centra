@@ -67,7 +67,7 @@ def test_tenant_isolation(app_client):
 def test_deposit_flow_and_customer_refund(app_client):
     c = app_client
     signup_business(c, "dep@x.com", "dep-shop")
-    assert c.put("/api/dashboard/settings", json={"deposits": True, "depositPercent": 10, "refundWindow": 24}).status_code == 200
+    assert c.put("/api/dashboard/settings", json={"upiId": "testshop@okicici", "upiName": "Test Shop", "deposits": True, "depositPercent": 10, "refundWindow": 24}).status_code == 200
     _, sid = _first_service(c, "dep-shop")
     d = future_date(5).isoformat()
     t = c.get(f"/api/public/businesses/dep-shop/availability?date={d}&services={sid}").json()["slots"][0]["time"]
@@ -75,9 +75,18 @@ def test_deposit_flow_and_customer_refund(app_client):
                                                                   "name": "Cust", "email": "p@y.com", "phone": "9876543210"})
     data = r.json()
     assert data["booking"]["status"] == "awaiting_payment" and data["payment"]["amount"] == 5000  # 10% of ₹500
-    assert c.post("/api/payments/mock-pay", json={"order_id": data["payment"]["order_id"]}).json()["status"] == "confirmed"
-    r = c.post("/api/public/manage/cancel", json={"token": data["token"]})
-    assert r.json()["refunded"] is True and r.json()["status"] == "refunded"
+    pay = data["payment"]
+    assert pay["method"] == "upi" and pay["upi_id"] == "testshop@okicici" and "am=50.00" in pay["upi_link"]
+    r = c.post("/api/public/manage/claim-payment", json={"token": data["token"], "ref": "412345678901"})
+    assert r.status_code == 200 and r.json()["booking"]["deposit_status"] == "claimed"
+    row = [a for a in c.get("/api/dashboard/state").json()["appointments"] if a["code"] == data["booking"]["code"]][0]
+    assert row["upiRef"] == "412345678901"
+    r = c.post(f"/api/dashboard/appointments/{row['id']}/deposit", json={"action": "received"})
+    assert r.status_code == 200 and r.json()["status"] == "Confirmed"
+    r = c.post("/api/public/manage/cancel", json={"token": data["token"]})   # 5 days ahead: inside refund window
+    assert r.json()["refund_due"] is True and r.json()["status"] == "cancelled"  # the business sends it back
+    r = c.post(f"/api/dashboard/appointments/{row['id']}/deposit", json={"action": "refunded"})
+    assert r.status_code == 200 and r.json()["status"] == "Refunded" and r.json()["deposit"] == "Refunded"
 
 
 def test_signin_lockout_and_reset_keeps_lock(app_client):

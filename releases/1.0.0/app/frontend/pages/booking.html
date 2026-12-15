@@ -32,6 +32,7 @@
 .day:disabled{color:#9ba9a1;background:#f8faf8;border-color:#edf1ee;opacity:1}
 .section-head p{color:#5d7066}
 .note{color:#53665d;background:#f0f6f2}
+.upi{border:1px solid var(--line);border-radius:16px;padding:16px;margin:18px 0;text-align:left}.upi h4{margin:0 0 4px;font-size:16px}.upi .qr{display:block;width:180px;height:180px;margin:12px auto;image-rendering:pixelated}.upi .payto{font-size:12px;color:var(--muted);text-align:center;overflow-wrap:anywhere}.upi a.btn{display:block;text-align:center;text-decoration:none}.upi .claim{margin-top:14px;border-top:1px solid var(--line);padding-top:14px}
 @media(prefers-reduced-motion:reduce){.service,.slot{transition:none}}
 </style>
 </head>
@@ -95,8 +96,9 @@
         </section>
         <section class="page" id="page-success">
           <div class="success"><div class="success-icon">✓</div><h3>You’re booked!</h3><p>Your appointment is confirmed.</p>
+            <div id="upi-pay"></div>
             <div class="confirm-card" id="confirmation-summary"></div>
-            <div class="btn-row"><button class="btn primary" id="add-calendar">＋ Add to calendar</button><button class="btn secondary" id="manage-booking">Manage booking</button><button class="btn primary" id="pay-retry" style="display:none">Pay deposit</button></div>
+            <div class="btn-row"><button class="btn primary" id="add-calendar">＋ Add to calendar</button><button class="btn secondary" id="manage-booking">Manage booking</button><button class="btn primary" id="pay-retry" style="display:none">Show UPI payment</button></div>
             <div class="linkbox"><strong>Your booking code</strong><span id="booking-code"></span><br><span style="color:var(--muted)">Keep this code with your confirmation email.</span></div>
           </div>
         </section>
@@ -200,15 +202,28 @@ function renderSlots(prevSlot){const wrap=$("slots-wrap"),slots=state.slots;let 
  wrap.innerHTML=lost+`<div class="section-head" style="margin:2px 0 0"><div><h3 style="font-size:16px">Available times</h3><p>${new Date(state.date+"T12:00:00").toLocaleDateString("en-IN",{weekday:"long",day:"numeric",month:"long"})}</p></div></div>`+groups.filter(g=>g[1].length).map(g=>`<div class="slot-group"><h4>${g[0]}</h4><div class="slots">${g[1].map(s=>`<button type="button" class="slot ${state.slot===s.time?"selected":""}" data-slot="${s.time}">${t12(s.time)}</button>`).join("")}</div></div>`).join("")+(!slots.length?`<div class="alert">${String(state.staff)!=="any"?`Staff member unavailable on this date. Try another date or choose “Any available”.`:"No times are free on this date. Please try another day."}</div>`:"");
  document.querySelectorAll("[data-slot]").forEach(el=>el.onclick=()=>{state.slot=el.dataset.slot;renderSlots();updateSummary();$("to-details").disabled=false})}
 function reviewHTML(b){const items=b?b.services:selectedServices().map(s=>({name:s.name,minutes:s.minutes,price:s.price}));const date=b?b.date:state.date,time=b?b.time:state.slot,cust=b?b.customer:state.customer;
- return `<div class="confirm-card">${b?`<div class="sum-line"><span>Status</span><strong>${escapeHTML(b.status_label)}</strong></div>`:""}${items.map(s=>`<div class="sum-line"><span>${escapeHTML(s.name)} · ${durationText(s.minutes)}</span><strong>${BUSINESS.prices&&s.price!==null&&s.price!==undefined?money(s.price):"Price on visit"}</strong></div>`).join("")}${STAFF.length?`<div class="sum-line"><span>Staff member</span><strong>${escapeHTML(b?b.staff:staffName())}</strong></div>`:""}<div class="sum-line"><span>Date & time</span><strong>${new Date(date+"T12:00:00").toLocaleDateString("en-IN",{weekday:"short",day:"numeric",month:"short",year:"numeric"})} · ${t12(time)}</strong></div><div class="sum-line"><span>Name</span><strong>${escapeHTML(cust.name)}</strong></div><div class="sum-line"><span>Email</span><strong>${escapeHTML(cust.email)}</strong></div><div class="sum-line"><span>Phone</span><strong>${escapeHTML(cust.phone)}</strong></div>${(b?b.note:cust.note)?`<div class="sum-line"><span>Note</span><strong>${escapeHTML(b?b.note:cust.note)}</strong></div>`:""}${b&&b.deposit?`<div class="sum-line"><span>Deposit</span><strong>${money(b.deposit)} · ${escapeHTML(b.deposit_status)}</strong></div>`:""}${BUSINESS.prices?`<div class="sum-total"><span>Estimated total</span><span>${money(b?b.total:totalPrice())}</span></div>`:""}</div>`}
+ return `<div class="confirm-card">${b?`<div class="sum-line"><span>Status</span><strong>${escapeHTML(b.status_label)}</strong></div>`:""}${items.map(s=>`<div class="sum-line"><span>${escapeHTML(s.name)} · ${durationText(s.minutes)}</span><strong>${BUSINESS.prices&&s.price!==null&&s.price!==undefined?money(s.price):"Price on visit"}</strong></div>`).join("")}${STAFF.length?`<div class="sum-line"><span>Staff member</span><strong>${escapeHTML(b?b.staff:staffName())}</strong></div>`:""}<div class="sum-line"><span>Date & time</span><strong>${new Date(date+"T12:00:00").toLocaleDateString("en-IN",{weekday:"short",day:"numeric",month:"short",year:"numeric"})} · ${t12(time)}</strong></div><div class="sum-line"><span>Name</span><strong>${escapeHTML(cust.name)}</strong></div><div class="sum-line"><span>Email</span><strong>${escapeHTML(cust.email)}</strong></div><div class="sum-line"><span>Phone</span><strong>${escapeHTML(cust.phone)}</strong></div>${(b?b.note:cust.note)?`<div class="sum-line"><span>Note</span><strong>${escapeHTML(b?b.note:cust.note)}</strong></div>`:""}${b&&b.deposit?`<div class="sum-line"><span>Deposit</span><strong>${money(b.deposit)} · ${escapeHTML(b.deposit_label||b.deposit_status)}</strong></div>`:""}${BUSINESS.prices?`<div class="sum-total"><span>Estimated total</span><span>${money(b?b.total:totalPrice())}</span></div>`:""}</div>`}
 function openTerms(){window.open("/terms","_blank")}
 function showSuccess(){const b=state.booking;$("booking-code").textContent=b.code;$("confirmation-summary").innerHTML=reviewHTML(b);
- const p=document.querySelector("#page-success .success>p");if(p)p.textContent=b.status==="confirmed"?"Your appointment is confirmed. We've emailed your confirmation and a link to manage this booking.":b.status==="awaiting_payment"?"Your slot is held while you pay the deposit.":"Booking status: "+b.status_label;
- const icon=document.querySelector(".success-icon"),h=document.querySelector("#page-success h3");if(b.status==="awaiting_payment"){icon.textContent="◷";h.textContent="Almost done";}else{icon.textContent="✓";h.textContent="You’re booked!"}
- $("pay-retry").style.display=b.status==="awaiting_payment"?"inline-flex":"none";showPage("success")}
-async function payDeposit(){try{await Centra.pay(state.payment,{name:state.customer.name,email:state.customer.email,contact:state.customer.phone});
-  const r=await Centra.get("/api/public/manage?token="+encodeURIComponent(state.token));state.booking=r.booking;toast(state.booking.status==="confirmed"?"Deposit paid. You're booked!":"Payment received.");showSuccess()}
- catch(e){toast(e.code==="dismissed"?"Your slot is held for a few minutes. Pay the deposit to confirm it.":e.message);showSuccess()}}
+ const waiting=b.status==="awaiting_payment",claimed=waiting&&b.deposit_status==="claimed";
+ const p=document.querySelector("#page-success .success>p");if(p)p.textContent=b.status==="confirmed"?"Your appointment is confirmed. We've emailed your confirmation and a link to manage this booking.":claimed?`Thanks! ${BUSINESS.name} will confirm your booking once they see your payment, and we'll email you. Keep your booking code.`:waiting?"Pay the deposit by UPI to hold this slot, then tap “I've paid”.":"Booking status: "+b.status_label;
+ const icon=document.querySelector(".success-icon"),h=document.querySelector("#page-success h3");if(waiting){icon.textContent="◷";h.textContent=claimed?"Waiting for the business":"Almost done";}else{icon.textContent="✓";h.textContent="You’re booked!"}
+ if(!waiting||claimed)$("upi-pay").innerHTML="";else if(state.payment)renderUpi(state.payment);
+ $("pay-retry").style.display=waiting&&!claimed&&!state.payment?"inline-flex":"none";showPage("success")}
+// Deposits are paid by UPI straight to the business. CENTRA can't see the payment, so the customer taps
+// "I've paid" and the business confirms in its dashboard once the money shows in its UPI app.
+function renderUpi(pay){const until=pay.hold_expires_at?new Date(pay.hold_expires_at).toLocaleTimeString("en-IN",{hour:"numeric",minute:"2-digit"}):"";
+ $("upi-pay").innerHTML=`<div class="upi"><h4>Pay ${money(pay.amount_inr)} deposit by UPI</h4><div class="payto">${until?`Slot held until ${escapeHTML(until)}. `:""}Paying ${escapeHTML(pay.payee)}</div>
+  <a class="btn primary" style="margin-top:12px" href="${escapeHTML(pay.upi_link)}">Pay with a UPI app</a>
+  <img class="qr" src="${escapeHTML(pay.qr)}" alt="UPI QR code for ${escapeHTML(pay.upi_id)}">
+  <div class="payto">On a computer? Scan this QR with PhonePe, Google Pay, CRED or any UPI app.<br>UPI ID: <strong>${escapeHTML(pay.upi_id)}</strong> · Note: ${escapeHTML(pay.note)}</div>
+  <div class="claim"><div class="field"><label for="upi-ref">UPI reference number <span style="font-weight:500;color:var(--muted)">(optional, the 12-digit number in your UPI app)</span></label><input id="upi-ref" inputmode="numeric" maxlength="35" autocomplete="off"></div>
+  <button class="btn primary" id="claim-paid" style="width:100%">I've paid</button></div></div>`;
+ $("claim-paid").onclick=claimPaid}
+async function claimPaid(){const btn=$("claim-paid");btn.disabled=true;
+ try{const r=await Centra.post("/api/public/manage/claim-payment",{token:state.token,ref:$("upi-ref").value.trim()});state.booking=r.booking;toast("Thanks! The business will confirm once they see your payment.");showSuccess()}
+ catch(e){toast(e.message);btn.disabled=false;if(e.code==="hold_expired"){state.booking.status="expired";state.booking.status_label="Expired";state.payment=null;$("upi-pay").innerHTML="";showSuccess()}}}
+async function payDeposit(){showSuccess()}
 $("to-staff").onclick=()=>{if(!state.services.length){toast("Please select at least one service.");return}if(!STAFF.length){state.staff="any";showPage(3);renderCalendar();loadSlots();return}showPage(2)};
 $("to-date").onclick=()=>{showPage(3);renderCalendar();loadSlots()};
 $("to-details").onclick=async()=>{if(!state.date||!state.slot){toast("Choose a date and time first.");return}
@@ -220,8 +235,8 @@ $("next-month").onclick=()=>{state.monthStart=new Date(state.monthStart.getFullY
 $("details-form").onsubmit=e=>{e.preventDefault();state.customer={name:$("cust-name").value.trim(),email:$("cust-email").value.trim(),phone:$("cust-phone").value.trim(),note:$("cust-note").value.trim()};
  if(!state.customer.name||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(state.customer.email)||state.customer.phone.replace(/\D/g,"").length<10){toast("Enter your name, a valid email and a phone number.");return}
  $("review").innerHTML=reviewHTML();const dep=depositAmount();
- $("deposit-area").innerHTML=dep?`<div class="note"><strong>Deposit required: ${money(dep)}</strong> (${BUSINESS.depositPercent}% of the total)<br>Pay the deposit to secure this appointment. Your slot is held for a few minutes during payment. Cancel at least ${BUSINESS.refundWindowHours} hours before your appointment for a full deposit refund; later cancellations forfeit the deposit.</div>`:'<div class="note">No deposit is required for this booking.</div>';
- $("confirm-booking").textContent=dep?"Confirm & pay deposit":"Confirm booking";showPage(5)};
+ $("deposit-area").innerHTML=dep?`<div class="note"><strong>Deposit required: ${money(dep)}</strong> (${BUSINESS.depositPercent}% of the total)<br>You pay the deposit by UPI (PhonePe, Google Pay, CRED or any UPI app) straight to ${escapeHTML(BUSINESS.name)}. Your slot is held for 10 minutes while you pay; the business confirms the booking once the money arrives. Cancel at least ${BUSINESS.refundWindowHours} hours before your appointment for a full deposit refund; later cancellations forfeit the deposit.</div>`:'<div class="note">No deposit is required for this booking.</div>';
+ $("confirm-booking").textContent=dep?"Confirm & pay deposit by UPI":"Confirm booking";showPage(5)};
 $("confirm-booking").onclick=async()=>{const btn=$("confirm-booking");btn.disabled=true;
  try{const r=await Centra.post(`/api/public/businesses/${encodeURIComponent(BUSINESS.slug)}/bookings`,{services:state.services,staff:String(state.staff),date:state.date,time:state.slot,...state.customer});
   state.booking=r.booking;state.token=r.token;state.payment=r.payment;if(r.payment){await payDeposit()}else showSuccess()}
@@ -233,11 +248,12 @@ function openManage(){state.mode="manage";const b=state.booking;$("manage-summar
  $("back-confirmation").style.display=state.fromBooking?"":"none";showPage("manage")}
 $("manage-booking").onclick=()=>{state.fromBooking=true;openManage()};
 $("back-confirmation").onclick=()=>showSuccess();
-$("pay-retry").onclick=async()=>{try{const r=await Centra.post("/api/public/bookings/pay",{token:state.token});state.payment=r.payment;await payDeposit()}catch(e){toast(e.message);if(e.code==="hold_expired"){state.booking.status="expired";state.booking.status_label="Expired";showSuccess()}}};
+async function loadPayment(){try{const r=await Centra.post("/api/public/bookings/pay",{token:state.token});state.payment=r.payment;showSuccess()}catch(e){toast(e.message);if(e.code==="hold_expired"){state.booking.status="expired";state.booking.status_label="Expired";showSuccess()}}}
+$("pay-retry").onclick=loadPayment;
 $("cancel-btn").onclick=()=>{const b=state.booking;const hrs=(new Date(b.date+"T"+b.time+":00")-new Date())/36e5;$("modal").classList.add("open");
- $("modal-copy").textContent=b.deposit_status==="paid"?(hrs>=b.refund_window_hours?"You're cancelling more than "+b.refund_window_hours+" hours before your appointment, so your deposit will be refunded in full.":"You're cancelling within "+b.refund_window_hours+" hours of your appointment, so the deposit is not refunded."):"Your appointment will be cancelled."};
+ $("modal-copy").textContent=b.deposit_status==="paid"?(hrs>=b.refund_window_hours?"You're cancelling more than "+b.refund_window_hours+" hours before your appointment, so your deposit will be refunded in full: the business sends it back to the UPI account you paid from.":"You're cancelling within "+b.refund_window_hours+" hours of your appointment, so the deposit is not refunded."):b.deposit_status==="claimed"?"Your booking will be cancelled. If the business received your deposit, it will send it back by UPI.":"Your appointment will be cancelled."};
 $("modal-close").onclick=()=>$("modal").classList.remove("open");
-$("modal-confirm").onclick=async()=>{$("modal").classList.remove("open");try{const r=await Centra.post("/api/public/manage/cancel",{token:state.token});state.booking=r.booking;toast(r.refunded?"Booking cancelled. Your deposit will be refunded.":"Booking cancelled.");openManage()}catch(e){toast(e.message)}};
+$("modal-confirm").onclick=async()=>{$("modal").classList.remove("open");try{const r=await Centra.post("/api/public/manage/cancel",{token:state.token});state.booking=r.booking;toast(r.refunded?"Booking cancelled. Your deposit will be refunded.":r.refund_due?`Booking cancelled. ${BUSINESS.name} will send your deposit back by UPI.`:"Booking cancelled.");openManage()}catch(e){toast(e.message)}};
 $("reschedule-btn").onclick=()=>{state.mode="reschedule";const b=state.booking;state.services=[];state.date=null;state.slot=null;
  const ids=b.services.map(x=>SERVICES.find(s=>s.name===x.name)?.id).filter(Boolean);state.services=ids;state.staff=STAFF.find(s=>s.name===b.staff)?.id||"any";
  if(!ids.length){toast("Please contact the business to change this booking.");return}
@@ -255,7 +271,7 @@ function setBusiness(b){BUSINESS=b;SERVICES=b.services;STAFF=b.staff;const f=new
  if(location.pathname==="/manage"){document.querySelector(".steps").style.display="none";document.querySelector(".hero").style.display="none";
   const token=params.get("token");if(!token){showPage("recover");return}
   try{const r=await Centra.get("/api/public/manage?token="+encodeURIComponent(token));state.token=token;state.booking=r.booking;setBusiness(r.business);
-   history.replaceState(null,"","/manage?token="+encodeURIComponent(token));renderServices();renderStaff();updateSummary();if(r.booking.status==="awaiting_payment"){state.customer=r.booking.customer||{};showSuccess()}else openManage()}
+   history.replaceState(null,"","/manage?token="+encodeURIComponent(token));renderServices();renderStaff();updateSummary();if(r.booking.status==="awaiting_payment"){state.customer=r.booking.customer||{};showSuccess();if(r.booking.deposit_status!=="claimed")loadPayment()}else openManage()}
   catch(e){showPage("recover");$("recover-msg").textContent=e.message+" You can open your booking with your email and booking code."}
   return}
  const slug=location.pathname.split("/").filter(Boolean)[0];

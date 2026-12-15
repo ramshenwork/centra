@@ -9,7 +9,8 @@ one-time code sent to the customer's email.
 GET  /api/public/businesses/{slug}
 GET  /api/public/businesses/{slug}/availability?date=&services=1,2&staff=any|id
 POST /api/public/businesses/{slug}/bookings
-POST /api/public/bookings/pay              (retry deposit payment with the manage token)
+POST /api/public/bookings/pay              (UPI deposit details again, with the manage token)
+POST /api/public/manage/claim-payment      customer says "I've paid" the UPI deposit
 GET  /api/public/manage?token=
 POST /api/public/manage/cancel
 POST /api/public/manage/reschedule
@@ -104,6 +105,11 @@ class TokenIn(BaseModel):
     token: str
 
 
+class ClaimIn(BaseModel):
+    token: str
+    ref: str = ""
+
+
 class RescheduleIn(BaseModel):
     token: str
     date: date
@@ -156,12 +162,31 @@ def book(slug: str, body: BookIn, request: Request, db: Session = Depends(get_db
             "manageUrl": f"{s.base_url}/manage?token={token}", "payment": payment}
 
 
+@router.post("/api/public/manage/claim-payment")
+def claim_payment(body: ClaimIn, request: Request, db: Session = Depends(get_db)):
+    limit_ip(request, "claim-payment", 10, 600)
+    now = utcnow()
+    b = engine.booking_by_token(db, body.token, now)
+    biz = db.get(Business, b.business_id)
+    try:
+        result = engine.claim_deposit(db, biz, b, body.ref, now)
+    except AppError:
+        db.commit()  # keep an expired hold marked expired
+        raise
+    db.commit()
+    return {"ok": True, **result, **_manage_payload(db, b)}
+
+
 @router.post("/api/public/bookings/pay")
 def retry_pay(body: TokenIn, db: Session = Depends(get_db)):
     now = utcnow()
     b = engine.booking_by_token(db, body.token, now)
     biz = db.get(Business, b.business_id)
-    payment = engine.deposit_order(db, biz, b, now)
+    try:
+        payment = engine.deposit_order(db, biz, b, now)
+    except AppError:
+        db.commit()  # keep an expired hold marked expired
+        raise
     db.commit()
     return {"ok": True, "payment": payment}
 

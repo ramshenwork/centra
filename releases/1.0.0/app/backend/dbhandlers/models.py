@@ -61,7 +61,7 @@ class OtpCode(Base):
     __tablename__ = "otp_codes"
     id: Mapped[int] = mapped_column(primary_key=True)
     purpose: Mapped[str] = mapped_column(String(32))          # signup | reset | manage_booking
-    target: Mapped[str] = mapped_column(String(254), index=True)  # lower-cased email
+    target: Mapped[str] = mapped_column(String(254), index=True)  # lower-cased email, or +91 phone
     ref: Mapped[str] = mapped_column(String(64), default="")  # e.g. booking code
     code_hash: Mapped[str] = mapped_column(String(64))
     attempts: Mapped[int] = mapped_column(Integer, default=0)
@@ -104,6 +104,9 @@ class Business(Base):
     plan_active_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     top_setup_status: Mapped[str] = mapped_column(String(20), default="")  # "" | pending | done
     linked_account_id: Mapped[str] = mapped_column(String(64), default="")  # Razorpay Route
+    upi_id: Mapped[str] = mapped_column(String(100), default="")     # deposits are paid straight to this UPI id
+    upi_name: Mapped[str] = mapped_column(String(100), default="")   # name the UPI id is registered to
+    phone_verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # WhatsApp OTP
     sound_alerts: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
@@ -213,6 +216,7 @@ class Booking(Base):
     total_paise: Mapped[int] = mapped_column(Integer, default=0)
     deposit_paise: Mapped[int] = mapped_column(Integer, default=0)
     deposit_status: Mapped[str] = mapped_column(String(20), default="not_required")
+    upi_ref: Mapped[str] = mapped_column(String(40), default="")  # UPI reference the customer gave when claiming payment
     hold_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     refund_window_hours: Mapped[int] = mapped_column(Integer, default=24)  # snapshot at booking time
     note: Mapped[str] = mapped_column(String(500), default="")

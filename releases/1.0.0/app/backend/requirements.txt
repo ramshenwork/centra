@@ -7,4 +7,5 @@ python-multipart
 psycopg[binary]==3.3.6
 tzdata
 mcp==2.3.0
+segno==1.6.1
 pytest

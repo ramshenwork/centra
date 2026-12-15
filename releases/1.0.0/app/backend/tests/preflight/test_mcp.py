@@ -64,7 +64,7 @@ def test_mcp_deposit_and_errors(app_client):
     staff = [{"name": "Ravi", "role": "", "days": ["Mon", "Tue", "Thu", "Fri", "Sat", "Sun"],
               "start": "09:00", "end": "19:00", "break": "none", "interval": "30"}]
     signup_business(app_client, "dep2@x.com", "dep-salon", staff=staff)
-    app_client.put("/api/dashboard/settings", json={"deposits": True, "depositPercent": 10})
+    app_client.put("/api/dashboard/settings", json={"upiId": "testshop@okicici", "upiName": "Test Shop", "deposits": True, "depositPercent": 10})
     with TestClient(app_client.app) as c:
         err, biz = call(c, "get_business", slug="dep-salon")
         sid = biz["services"][0]["id"]
@@ -81,6 +81,7 @@ def test_mcp_deposit_and_errors(app_client):
         err, booked = call(c, "create_booking", slug="dep-salon", service_ids=[sid], date=d, time=t,
                            customer_name="Asha", customer_email="a2@y.com", customer_phone="9876500002")
         assert booked["status"] == "Awaiting payment" and booked["deposit_due_inr"] == 50.0
+        assert booked["deposit_upi"]["upi_id"] == "testshop@okicici" and "I've paid" in booked["next_step"]
 
 
 def test_mcp_rejects_foreign_host(app_client):

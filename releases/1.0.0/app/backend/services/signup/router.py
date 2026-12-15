@@ -10,6 +10,8 @@ POST /api/signup/verify           OTP -> account + draft business, signed in
 GET  /api/signup/draft            resume the wizard
 PUT  /api/signup/draft            save wizard progress
 POST /api/signup/logo             PNG upload
+POST /api/signup/phone/send       business phone -> WhatsApp code
+POST /api/signup/phone/verify     WhatsApp code -> business phone verified
 POST /api/signup/checkout         validate + save everything, create Razorpay order
 """
 from __future__ import annotations
@@ -19,12 +21,14 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app_platform.config import get_settings
 from app_platform.errors import AppError, bad_request, conflict, not_found
 from app_platform.logger import get_logger, mask_email
 from dbhandlers.database import get_db, utcnow
 from dbhandlers.models import Business, Membership, PendingSignup, User
 from middlewares.rate_limit import limit_ip
 from services.auth.email_sender import otp_email, send_email
+from services.auth import phone_verify
 from services.auth.otp import issue_otp, verify_otp
 from services.auth.passwords import hash_password, validate_email, validate_password
 from services.auth.sessions import create_session, optional_user
@@ -54,6 +58,11 @@ class EmailIn(BaseModel):
 class VerifyIn(BaseModel):
     email: str
     code: str
+
+
+class PhoneIn(BaseModel):
+    phone: str
+    code: str = ""
 
 
 class DraftIn(BaseModel):
@@ -167,6 +176,8 @@ def get_draft(ctx: Ctx = Depends(draft_ctx)):
         "status": biz.status,
         "owner": {"name": ctx.user.name, "email": ctx.user.email, "phone": ctx.user.phone},
         "draft": biz.signup_draft or {},
+        "phone": {"number": biz.phone, "verified": bool(biz.phone_verified_at),
+                  "required": get_settings().phone_verify_required},
         "logo_url": biz.logo_url,
         "redirect": "/dashboard" if biz.status != "draft" else None,
     }
@@ -191,6 +202,22 @@ async def upload_logo(file: UploadFile = File(...), ctx: Ctx = Depends(draft_ctx
     return {"ok": True, "logo_url": ctx.business.logo_url}
 
 
+@router.post("/phone/send")
+def phone_send(body: PhoneIn, request: Request, ctx: Ctx = Depends(draft_ctx)):
+    limit_ip(request, "phone-send", 10, 600)
+    phone = phone_verify.send_code(ctx.db, ctx.business, body.phone)
+    ctx.db.commit()
+    return {"ok": True, "phone": phone}
+
+
+@router.post("/phone/verify")
+def phone_confirm(body: PhoneIn, request: Request, ctx: Ctx = Depends(draft_ctx)):
+    limit_ip(request, "phone-verify", 20, 600)
+    phone = phone_verify.confirm_code(ctx.db, ctx.business, body.phone, body.code, utcnow())
+    ctx.db.commit()
+    return {"ok": True, "phone": phone, "verified": True}
+
+
 @router.post("/checkout")
 def checkout(body: CheckoutIn, request: Request, ctx: Ctx = Depends(draft_ctx)):
     limit_ip(request, "signup-checkout", 20, 600)
@@ -198,6 +225,7 @@ def checkout(body: CheckoutIn, request: Request, ctx: Ctx = Depends(draft_ctx)):
     if biz.status != "draft":
         raise conflict("This business is already active. Renew from the dashboard.", redirect="/dashboard")
     clean = validate_wizard(db, biz, body.state)
+    phone_verify.enforce(db, biz, clean["business"]["phone"])  # one number per business; verified if required
     apply_wizard(db, biz, clean)
     q = pricing.quote(db, ctx.user.id, clean["plan"], clean["billing"])
     order = create_subscription_order(db, biz, ctx.user.id, q, utcnow())

@@ -88,7 +88,8 @@ def build_state(db: Session, biz: Business, now: datetime) -> dict:
             "customer": c.name if c else "", "phone": c.phone if c else "", "email": c.email if c else "",
             "service": ", ".join(i.name for i in b.items), "staff": staff_names.get(b.staff_id, "Unassigned"),
             "staffId": b.staff_id, "status": STATUS_LABELS.get(b.status, b.status), "statusCode": b.status,
-            "deposit": DEPOSIT_LABELS.get(b.deposit_status, b.deposit_status), "note": b.note,
+            "deposit": DEPOSIT_LABELS.get(b.deposit_status, b.deposit_status), "depositCode": b.deposit_status,
+            "depositAmount": b.deposit_paise / 100, "upiRef": b.upi_ref, "note": b.note,
             "source": b.source,
         })
     all_counts = defaultdict(int)
@@ -145,6 +146,8 @@ def build_state(db: Session, biz: Business, now: datetime) -> dict:
             "unread": n.unread,
         } for n in notes],
         "deposits": biz.deposits_enabled, "depositPercent": biz.deposit_percent,
+        "upiId": biz.upi_id, "upiName": biz.upi_name,
+        "phoneVerified": bool(biz.phone_verified_at), "phoneRequired": s.phone_verify_required,
         "refundWindow": str(biz.refund_window_hours),
         "plan": biz.plan, "billing": "Monthly" if biz.billing == "monthly" else "6-month pack",
         "renewal": biz.plan_active_until.strftime("%b %d, %Y") if biz.plan_active_until else "",
