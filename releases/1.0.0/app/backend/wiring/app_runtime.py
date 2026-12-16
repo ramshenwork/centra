@@ -49,8 +49,17 @@ def create_app(database_url: str | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app):
-        async with mcp.session_manager.run():
-            yield
+        import asyncio
+
+        from services.jobs import scheduler
+
+        task = asyncio.create_task(scheduler.loop()) if s.scheduler_enabled else None
+        try:
+            async with mcp.session_manager.run():
+                yield
+        finally:
+            if task is not None:
+                task.cancel()
 
     app = FastAPI(title="CENTRA", version="1.0.0", docs_url=None if s.is_production else "/api/docs",
                   redoc_url=None, openapi_url=None if s.is_production else "/api/openapi.json", lifespan=lifespan)
@@ -98,10 +107,11 @@ def create_app(database_url: str | None = None) -> FastAPI:
     from services.booking.router import router as public_router
     from services.business.router import router as dashboard_router
     from services.payments.router import router as payments_router
+    from services.reviews.router import router as reviews_router
     from services.signup.router import router as signup_router
     from wiring.pages import router as pages_router
 
-    for r in (auth_router, signup_router, dashboard_router, public_router, payments_router):
+    for r in (auth_router, signup_router, dashboard_router, public_router, payments_router, reviews_router):
         app.include_router(r)
 
     app.mount("/static", StaticFiles(directory=FRONTEND_DIR / "static"), name="static")

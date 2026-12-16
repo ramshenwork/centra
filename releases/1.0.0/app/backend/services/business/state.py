@@ -20,6 +20,7 @@ from dbhandlers.models import (
 )
 from services.booking.engine import DEPOSIT_LABELS, STATUS_LABELS, expire_holds, today_local
 from services.business.closures import festivals, missing_festival_years
+from services.reviews.service import ratings_of
 from services.business.areas import areas_limit
 from services.reports.service import payments_summary, reports
 
@@ -148,6 +149,7 @@ def build_state(db: Session, biz: Business, now: datetime) -> dict:
         "deposits": biz.deposits_enabled, "depositPercent": biz.deposit_percent,
         "upiId": biz.upi_id, "upiName": biz.upi_name,
         "phoneVerified": bool(biz.phone_verified_at), "phoneRequired": s.phone_verify_required,
+        "ratings": ratings_of(db, biz.id),
         "refundWindow": str(biz.refund_window_hours),
         "plan": biz.plan, "billing": "Monthly" if biz.billing == "monthly" else "6-month pack",
         "renewal": biz.plan_active_until.strftime("%b %d, %Y") if biz.plan_active_until else "",

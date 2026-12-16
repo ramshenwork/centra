@@ -724,4 +724,11 @@ def booking_public_view(db: Session, biz: Business, b: Booking) -> dict:
         "customer": {"name": c.name, "email": c.email, "phone": c.phone} if c else None,
         "note": b.note,
         "hold_expires_at": b.hold_expires_at.isoformat() + "Z" if b.hold_expires_at else None,
+        "review": _review_status(b),
     }
+
+
+def _review_status(b: Booking) -> dict:
+    from services.reviews.service import review_status  # local import: reviews -> booking stays one-way
+
+    return review_status(b)

@@ -23,6 +23,7 @@ def app_client(tmp_path, monkeypatch):
     monkeypatch.setenv("PAYMENTS_MODE", "mock")
     monkeypatch.setenv("SECRET_KEY", "test-secret")
     monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("SCHEDULER_ENABLED", "false")  # tests run the daily jobs directly
     from app_platform import config
     config.reset_settings_cache()
     import app_platform.config as cfg

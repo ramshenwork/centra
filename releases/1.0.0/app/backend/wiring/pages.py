@@ -8,6 +8,7 @@ Serves the HTML pages. URL map:
 /forgot-password    password reset by email OTP
 /dashboard          business management (signed-in owners only)
 /manage?token=...   customer's booking management link
+/review?t=...       private after-visit rating link (never linked from any page; not indexed)
 /terms              terms and conditions
 /<slug>             a business's public booking page
 """
@@ -86,6 +87,14 @@ def dashboard_page(db: Session = Depends(get_db), user: User | None = Depends(op
 @router.get("/manage")
 def manage_page():
     return page("booking.html")
+
+
+@router.get("/review")
+def review_page():
+    resp = page("review.html")
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
 
 
 @router.get("/favicon.ico")

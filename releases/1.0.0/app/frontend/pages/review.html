@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>CENTRA — Rate your visit</title>
+<link rel="stylesheet" href="/static/styles/centra-auth.css">
+<style>
+.auth{width:min(100%,520px);margin:0 auto}
+.ok{background:#e9efe1;border:1px solid #c9d6b8;color:#3d5230;border-radius:12px;padding:12px 14px;font-size:14px}
+.visit{font-size:13.5px;color:var(--muted,#6b6b6b);margin:0 0 6px}
+.block{border-top:1px solid rgba(0,0,0,.08);padding-top:14px;margin-top:14px}
+.block h2{font-size:15px;margin:0 0 2px}.block p.sub{font-size:12.5px;margin:0 0 6px;opacity:.75}
+.q{margin:12px 0 0}.q label{display:block;font-size:14px;margin-bottom:4px}
+.stars{display:flex;gap:4px}
+.stars button{font-size:28px;line-height:1;width:40px;height:40px;border:0;background:none;cursor:pointer;color:#c9c2b2;padding:0}
+.stars button.on{color:#c58a17}.stars button:focus-visible{outline:2px solid #5a6b2f;border-radius:6px}
+textarea{width:100%;min-height:90px;box-sizing:border-box;font:inherit;padding:10px;border-radius:10px;border:1px solid rgba(0,0,0,.18)}
+.count{font-size:12px;opacity:.7;text-align:right}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <span></span>
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>CENTRA</span></div>
+    <span></span>
+  </header>
+  <section class="intro">
+    <h1>Rate your visit</h1>
+    <p>Private link, works once. Your answers are anonymous.</p>
+  </section>
+  <main class="card auth" id="card">
+    <div id="loading">Loading…</div>
+    <form id="form" novalidate hidden>
+      <p class="visit" id="visit"></p>
+      <div class="block">
+        <h2 id="biz-title">About the business</h2>
+        <p class="sub">Shown publicly as average stars. 1 = not at all, 5 = completely.</p>
+        <div id="biz-questions"></div>
+      </div>
+      <div class="block">
+        <h2>About CENTRA</h2>
+        <p class="sub">Only CENTRA sees this. Both are optional.</p>
+        <div class="q"><label id="l-ease">Was booking with CENTRA easy?</label><div class="stars" data-q="ease" role="radiogroup" aria-labelledby="l-ease"></div></div>
+        <div class="q"><label for="suggestion">Any suggestion for CENTRA?</label>
+          <textarea id="suggestion" maxlength="1000" placeholder="What would make booking better?"></textarea>
+          <div class="count"><span id="count">0</span>/1000</div></div>
+      </div>
+      <div id="err" class="status error" aria-live="polite"></div>
+      <button class="btn primary grow" style="width:100%;margin-top:14px" id="send">Send</button>
+    </form>
+    <div id="done" hidden><p class="ok" id="doneMsg">Thank you! Your rating helps people choose businesses that respect their time.</p></div>
+    <div id="bad" hidden><p class="ok" id="badMsg"></p></div>
+  </main>
+</div>
+<script src="/static/scripts/api.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const token = new URLSearchParams(location.search).get("t") || "";
+const answers = { onTime: null, valued: null, honoured: null, again: null, ease: null };
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function questions(name) {
+  return [
+    ["onTime", `Did ${name} start your service at the time you booked?`],
+    ["valued", `Did you feel ${name} valued your time?`],
+    ["honoured", `Did ${name} honour your booking as booked (service, staff, price)?`],
+    ["again", `Would you book ${name} through CENTRA again?`],
+  ];
+}
+function paintStars(box) {
+  const q = box.dataset.q, v = answers[q];
+  box.querySelectorAll("button").forEach((b, i) => { b.classList.toggle("on", v !== null && i < v); b.setAttribute("aria-checked", String(v === i + 1)); });
+}
+function wireStars(box) {
+  box.innerHTML = [1, 2, 3, 4, 5].map(n => `<button type="button" role="radio" aria-label="${n} star${n > 1 ? "s" : ""}" data-n="${n}">★</button>`).join("");
+  box.querySelectorAll("button").forEach(b => b.onclick = () => { const q = box.dataset.q, n = +b.dataset.n; answers[q] = answers[q] === n ? null : n; paintStars(box); });
+  paintStars(box);
+}
+function showBad(msg) { $("loading").hidden = true; $("form").hidden = true; $("bad").hidden = false; $("badMsg").textContent = msg; }
+(async function init() {
+  if (!token) { showBad("This link isn't valid."); return; }
+  let v;
+  try { v = await Centra.get("/api/public/review?t=" + encodeURIComponent(token)); }
+  catch (e) { showBad(e.message); return; }
+  const when = new Date(v.date + "T" + v.time + ":00").toLocaleString("en-IN", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  $("visit").textContent = `${v.business} · ${v.services.join(", ")} · ${when}`;
+  $("biz-title").textContent = "About " + v.business;
+  $("biz-questions").innerHTML = questions(esc(v.business)).map(([q, text]) =>
+    `<div class="q"><label id="l-${q}">${text}</label><div class="stars" data-q="${q}" role="radiogroup" aria-labelledby="l-${q}"></div></div>`).join("");
+  document.querySelectorAll(".stars").forEach(wireStars);
+  $("loading").hidden = true; $("form").hidden = false;
+})();
+$("suggestion").oninput = () => { $("count").textContent = $("suggestion").value.length; };
+$("form").onsubmit = async (e) => {
+  e.preventDefault(); $("err").textContent = "";
+  const biz = ["onTime", "valued", "honoured", "again"].filter(q => answers[q] !== null).length;
+  if (biz > 0 && biz < 4) { $("err").textContent = "Please answer all four questions about the business, or none."; return; }
+  if (!biz && answers.ease === null && !$("suggestion").value.trim()) { $("err").textContent = "Choose some stars before sending."; return; }
+  $("send").disabled = true;
+  try {
+    await Centra.post("/api/public/review", { t: token, ...answers, suggestion: $("suggestion").value });
+    $("form").hidden = true; $("done").hidden = false;
+  } catch (err) {
+    if (err.status === 410 || err.status === 404) showBad(err.message); else $("err").textContent = err.message;
+  }
+  $("send").disabled = false;
+};
+</script>
+</body>
+</html>

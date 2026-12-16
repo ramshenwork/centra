@@ -33,6 +33,7 @@
 .section-head p{color:#5d7066}
 .note{color:#53665d;background:#f0f6f2}
 .upi{border:1px solid var(--line);border-radius:16px;padding:16px;margin:18px 0;text-align:left}.upi h4{margin:0 0 4px;font-size:16px}.upi .qr{display:block;width:180px;height:180px;margin:12px auto;image-rendering:pixelated}.upi .payto{font-size:12px;color:var(--muted);text-align:center;overflow-wrap:anywhere}.upi a.btn{display:block;text-align:center;text-decoration:none}.upi .claim{margin-top:14px;border-top:1px solid var(--line);padding-top:14px}
+.rate-later{border:1px dashed var(--line);border-radius:16px;padding:14px 16px;margin:16px 0;text-align:left;font-size:14px}.rate-later h4{margin:0 0 4px;font-size:15px}.rate-later .row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.rate-later p{margin:0;max-width:none;text-align:left}.rate-later input{flex:1;min-width:120px;border:1px solid #dce5df;border-radius:11px;padding:11px 12px}.rate-later .done{color:var(--green)}.biz-rating{font-size:13px;margin-top:4px}.rate-later .note:empty{display:none}
 @media(prefers-reduced-motion:reduce){.service,.slot{transition:none}}
 </style>
 </head>
@@ -98,6 +99,7 @@
           <div class="success"><div class="success-icon">✓</div><h3>You’re booked!</h3><p>Your appointment is confirmed.</p>
             <div id="upi-pay"></div>
             <div class="confirm-card" id="confirmation-summary"></div>
+            <div id="rate-later-success"></div>
             <div class="btn-row"><button class="btn primary" id="add-calendar">＋ Add to calendar</button><button class="btn secondary" id="manage-booking">Manage booking</button><button class="btn primary" id="pay-retry" style="display:none">Show UPI payment</button></div>
             <div class="linkbox"><strong>Your booking code</strong><span id="booking-code"></span><br><span style="color:var(--muted)">Keep this code with your confirmation email.</span></div>
           </div>
@@ -107,6 +109,7 @@
           <div class="confirm-card" id="manage-summary"></div>
           <div class="manage-actions"><button class="btn secondary" id="reschedule-btn">Reschedule</button><button class="btn secondary" id="cancel-btn">Cancel booking</button></div>
           <div class="note" id="manage-note"></div>
+          <div id="rate-later-manage"></div>
           <div class="btn-row"><button class="btn primary" id="back-confirmation">Back to confirmation</button></div>
         </section>
         <section class="page" id="page-recover">
@@ -166,7 +169,7 @@ function initials(n){return n.split(/\s+/).filter(Boolean).slice(0,2).map(x=>x[0
 function toast(msg){$("toast").textContent=msg;$("toast").style.display="block";clearTimeout(toast.t);toast.t=setTimeout(()=>$("toast").style.display="none",3600)}
 function paintBusiness(){const b=BUSINESS;document.title=b.name+" — Book an appointment";
  document.querySelectorAll(".business-card .logo,.summary-business .logo").forEach(el=>{el.innerHTML=b.logo?`<img src="${escapeHTML(b.logo)}" alt="" style="width:100%;height:100%;object-fit:contain;border-radius:inherit">`:escapeHTML(initials(b.name))});
- const d=document.querySelector(".biz-details");d.innerHTML=`<strong>${escapeHTML(b.name)}</strong><p>${escapeHTML(b.type||"")}</p><p>${escapeHTML(b.address)}</p>`;
+ const d=document.querySelector(".biz-details");d.innerHTML=`<strong>${escapeHTML(b.name)}</strong><p>${escapeHTML(b.type||"")}</p><p>${escapeHTML(b.address)}</p>${ratingHTML(b.ratings)}`;
  document.querySelector(".biz-meta").innerHTML=`<span>◷ ${escapeHTML(b.hours)}</span><span>☎ <a href="tel:${escapeHTML(b.phone)}">${escapeHTML(b.phone)}</a></span>`;
  const sb=document.querySelector(".summary-business div:last-child");sb.innerHTML=`<strong>${escapeHTML(b.name)}</strong><small>${escapeHTML(b.address)}</small>`;
  const note=document.querySelector("#page-1 .note");if(note)note.textContent=b.prices?"Prices are set by this business. Your selected services and total duration update automatically.":"Prices are shared by the business when you visit.";
@@ -209,7 +212,7 @@ function showSuccess(){const b=state.booking;$("booking-code").textContent=b.cod
  const p=document.querySelector("#page-success .success>p");if(p)p.textContent=b.status==="confirmed"?"Your appointment is confirmed. We've emailed your confirmation and a link to manage this booking.":claimed?`Thanks! ${BUSINESS.name} will confirm your booking once they see your payment, and we'll email you. Keep your booking code.`:waiting?"Pay the deposit by UPI to hold this slot, then tap “I've paid”.":"Booking status: "+b.status_label;
  const icon=document.querySelector(".success-icon"),h=document.querySelector("#page-success h3");if(waiting){icon.textContent="◷";h.textContent=claimed?"Waiting for the business":"Almost done";}else{icon.textContent="✓";h.textContent="You’re booked!"}
  if(!waiting||claimed)$("upi-pay").innerHTML="";else if(state.payment)renderUpi(state.payment);
- $("pay-retry").style.display=waiting&&!claimed&&!state.payment?"inline-flex":"none";showPage("success")}
+ $("pay-retry").style.display=waiting&&!claimed&&!state.payment?"inline-flex":"none";renderRateLater("rate-later-success");showPage("success")}
 // Deposits are paid by UPI straight to the business. CENTRA can't see the payment, so the customer taps
 // "I've paid" and the business confirms in its dashboard once the money shows in its UPI app.
 function renderUpi(pay){const until=pay.hold_expires_at?new Date(pay.hold_expires_at).toLocaleTimeString("en-IN",{hour:"numeric",minute:"2-digit"}):"";
@@ -242,10 +245,24 @@ $("confirm-booking").onclick=async()=>{const btn=$("confirm-booking");btn.disabl
   state.booking=r.booking;state.token=r.token;state.payment=r.payment;if(r.payment){await payDeposit()}else showSuccess()}
  catch(e){toast(e.message);if(e.code==="slot_taken"){showPage(3);loadSlots()}}
  btn.disabled=false};
+// Ratings: shown from the first review. Only customers who verified their WhatsApp number get the private
+// rating link after the visit; the link itself never appears on this page.
+function ratingHTML(r){if(!r||!r.count)return"";return `<p class="biz-rating" title="Average stars from verified customers after their visit">★ ${r.overall.toFixed(1)} · On time ${r.onTime.toFixed(1)} · ${r.count} rating${r.count>1?"s":""}</p>`}
+function renderRateLater(id){const box=$(id);if(!box)return;const b=state.booking,r=b&&b.review;
+ const open=["awaiting_payment","requested","confirmed"].includes(b&&b.status);
+ if(!r||!r.eligible||!state.token||(!r.verified&&(!r.available||!open))){box.innerHTML="";return}
+ if(r.verified){box.innerHTML='<div class="rate-later"><h4>Rate this visit later</h4><p class="done">✓ WhatsApp number verified. After your visit we\'ll send you a private link to rate it.</p></div>';return}
+ box.innerHTML=`<div class="rate-later"><h4>Rate this visit later</h4><p>Verify your WhatsApp number and, after your visit, we'll send you a private link to rate ${escapeHTML(BUSINESS.name)}. Optional.</p>
+ <div class="row"><button class="btn secondary" type="button" data-rl="send">Send code on WhatsApp</button></div>
+ <div class="row" data-rl="step2" style="display:none"><input class="input" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code" aria-label="6-digit code"><button class="btn primary" type="button" data-rl="verify">Verify</button></div>
+ <p class="note" data-rl="msg" aria-live="polite"></p></div>`;
+ const q=s=>box.querySelector(`[data-rl="${s}"]`);
+ q("send").onclick=async()=>{q("send").disabled=true;q("msg").textContent="";try{const res=await Centra.post("/api/public/manage/phone/send",{token:state.token});q("msg").textContent=`Code sent on WhatsApp to the number ending ${res.phone.replace(/\*/g,"")}.`;q("step2").style.display="flex";q("send").textContent="Send a new code";box.querySelector("input").focus()}catch(e){q("msg").textContent=e.message}q("send").disabled=false};
+ q("verify").onclick=async()=>{q("verify").disabled=true;q("msg").textContent="";try{const res=await Centra.post("/api/public/manage/phone/verify",{token:state.token,code:box.querySelector("input").value.trim()});state.booking.review=res.review;renderRateLater(id)}catch(e){q("msg").textContent=e.message;q("verify").disabled=false}}}
 function openManage(){state.mode="manage";const b=state.booking;$("manage-summary").innerHTML=reviewHTML(b);
  const active=["confirmed","requested","awaiting_payment"].includes(b.status);$("reschedule-btn").style.display=["confirmed","requested"].includes(b.status)?"":"none";$("cancel-btn").style.display=active?"":"none";
  $("manage-note").textContent=active?`This link works until your appointment time. ${b.deposit_status==="paid"?`Cancel at least ${b.refund_window_hours} hours before for a full deposit refund.`:""}`:"This booking can no longer be changed.";
- $("back-confirmation").style.display=state.fromBooking?"":"none";showPage("manage")}
+ $("back-confirmation").style.display=state.fromBooking?"":"none";renderRateLater("rate-later-manage");showPage("manage")}
 $("manage-booking").onclick=()=>{state.fromBooking=true;openManage()};
 $("back-confirmation").onclick=()=>showSuccess();
 async function loadPayment(){try{const r=await Centra.post("/api/public/bookings/pay",{token:state.token});state.payment=r.payment;showSuccess()}catch(e){toast(e.message);if(e.code==="hold_expired"){state.booking.status="expired";state.booking.status_label="Expired";showSuccess()}}}

@@ -86,6 +86,8 @@ ADDED_COLUMNS = [
     ("businesses", "upi_name", {"postgresql": "VARCHAR(100) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(100) NOT NULL DEFAULT ''"}),
     ("businesses", "phone_verified_at", {"postgresql": "TIMESTAMP NULL", "sqlite": "DATETIME NULL"}),
     ("bookings", "upi_ref", {"postgresql": "VARCHAR(40) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(40) NOT NULL DEFAULT ''"}),
+    ("bookings", "verified_phone", {"postgresql": "VARCHAR(16) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(16) NOT NULL DEFAULT ''"}),
+    ("bookings", "customer_phone_verified_at", {"postgresql": "TIMESTAMP NULL", "sqlite": "DATETIME NULL"}),
 ]
 
 

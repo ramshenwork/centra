@@ -9,6 +9,7 @@ Configuration (Render environment, never in code):
   WHATSAPP_PHONE_NUMBER_ID  id of the WhatsApp Business number that sends
   WHATSAPP_TEMPLATE_NAME    the approved authentication template's name
   WHATSAPP_TEMPLATE_LANG    its language code (default "en")
+  WHATSAPP_REVIEW_TEMPLATE_NAME  approved template for the after-visit rating link (optional)
 
 Modes
 - Configured: real messages via https://graph.facebook.com.
@@ -101,4 +102,57 @@ def send_otp(phone_e164: str, code: str) -> bool:
             return False
         raise WhatsAppError()
     log.info("whatsapp code sent to=%s", mask_phone(phone_e164), extra={"event": "otp.sent", "channel": "whatsapp"})
+    return True
+
+
+def codes_deliverable() -> bool:
+    """True when a WhatsApp code can actually reach someone: WhatsApp is configured, or this is local
+    development with console email (codes then land in the dev outbox / DEV_SENT for testing)."""
+    s = get_settings()
+    return configured() or (not s.is_production and s.email_backend == "console")
+
+
+def send_review_request(phone_e164: str, business_name: str, token: str) -> bool:
+    """Sends the private rating link after a visit. Never raises: returns True only if Meta accepted it.
+
+    Needs an approved template named by WHATSAPP_REVIEW_TEMPLATE_NAME with one body variable
+    ({{1}} = business name) and a URL button whose URL ends in /review?t={{1}} (the token).
+    Without it nothing is sent (in development the message is kept in DEV_SENT for tests).
+    The token is never logged."""
+    s = get_settings()
+    if not (configured() and s.whatsapp_review_template_name):
+        if not s.is_production:
+            DEV_SENT.append({"to": phone_e164, "review_token": token, "business": business_name})
+            del DEV_SENT[:-50]
+        log.info("whatsapp review request skipped (not configured) to=%s", mask_phone(phone_e164),
+                 extra={"event": "whatsapp.review_skipped"})
+        return False
+    payload = {
+        "messaging_product": "whatsapp", "to": phone_e164.lstrip("+"), "type": "template",
+        "template": {
+            "name": s.whatsapp_review_template_name, "language": {"code": s.whatsapp_template_lang or "en"},
+            "components": [
+                {"type": "body", "parameters": [{"type": "text", "text": business_name[:60]}]},
+                {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": token}]},
+            ],
+        },
+    }
+    try:
+        r = httpx.post(f"{GRAPH}/{s.whatsapp_phone_number_id}/messages", json=payload, timeout=15,
+                       headers={"Authorization": f"Bearer {s.whatsapp_token}"})
+    except httpx.HTTPError as exc:
+        log.error("whatsapp review request network error %s to=%s", type(exc).__name__, mask_phone(phone_e164),
+                  extra={"event": "whatsapp.send_failed", "kind": "review", "reason": type(exc).__name__})
+        return False
+    if r.status_code >= 300:
+        try:
+            err = r.json().get("error", {})
+        except ValueError:
+            err = {}
+        log.error("whatsapp review request failed status=%s meta_code=%s to=%s", r.status_code, err.get("code"),
+                  mask_phone(phone_e164), extra={"event": "whatsapp.send_failed", "kind": "review",
+                                                 "status": r.status_code, "meta_code": err.get("code"),
+                                                 "meta_message": str(err.get("message", ""))[:200]})
+        return False
+    log.info("whatsapp review request sent to=%s", mask_phone(phone_e164), extra={"event": "review.whatsapp_sent"})
     return True

@@ -38,6 +38,7 @@ from services.auth.email_sender import otp_email, send_email
 from services.auth.otp import issue_otp, verify_otp
 from services.auth.passwords import normalize_email
 from services.booking import engine
+from services.reviews.service import ratings_of
 
 router = APIRouter(tags=["public"])
 
@@ -87,6 +88,7 @@ def public_business(db: Session, biz: Business, now) -> dict:
         "window": {"from": lo.isoformat(), "to": hi.isoformat()},
         "closedDates": engine.closed_dates(db, biz, now),
         "terms": _terms(biz),
+        "ratings": ratings_of(db, biz.id),
     }
 
 

@@ -36,7 +36,7 @@ SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 RESERVED_SLUGS = {
     "api", "static", "uploads", "signup", "signin", "login", "logout", "dashboard", "manage", "terms",
     "privacy", "forgot-password", "admin", "platform-admin", "health", "ready", "booking", "b", "www",
-    "centra", "help", "support", "pricing",
+    "centra", "help", "support", "pricing", "review",
 }
 
 

@@ -42,6 +42,7 @@ from dbhandlers.database import session_factory, utcnow
 from dbhandlers.models import Business, Service, Staff
 from middlewares.rate_limit import check as rate_check
 from services.booking import engine
+from services.reviews.service import ratings_for
 
 log = get_logger("mcp")
 
@@ -284,6 +285,16 @@ def _summary(biz: Business) -> dict:
     }
 
 
+def _ratings_text(r: dict | None) -> dict:
+    """Customer star ratings (1-5), only from verified customers who visited, sent a private link afterwards."""
+    if not r or not r.get("count"):
+        return {"count": 0, "note": "No ratings yet."}
+    return {"count": r["count"], "overall": r["overall"], "started_on_time": r["onTime"],
+            "valued_customers_time": r["valued"], "honoured_booking": r["honoured"],
+            "would_book_again": r["again"],
+            "note": "Average stars out of 5 from customers who verified their phone and visited."}
+
+
 def build_server() -> MCPServer:
     mcp = MCPServer(name="CENTRA", title="CENTRA bookings", version="1.0.0", instructions=INSTRUCTIONS,
                     website_url=get_settings().base_url)
@@ -330,7 +341,9 @@ def build_server() -> MCPServer:
                         continue
                 found.append((rank[where], -hits, where, b))
             found.sort(key=lambda x: (x[0], x[1]))  # nearest first, then most search words matched
-            out = [{**_summary(b), "match": where} for _, _, where, b in found[:limit]]
+            top = found[:limit]
+            scores = ratings_for(db, [b.id for _, _, _, b in top])
+            out = [{**_summary(b), "ratings": _ratings_text(scores.get(b.id)), "match": where} for _, _, where, b in top]
         log.info("mcp search results=%s", len(out))
         return {"businesses": out, "count": len(out),
                 "area_matched": any(x["match"] != "same city" for x in out),
@@ -403,6 +416,7 @@ def build_server() -> MCPServer:
             "booking_window": data["window"], "closed_dates": data["closedDates"],
             "deposit": deposit,
             "policies": data["terms"],
+            "ratings": _ratings_text(data["ratings"]),
         }
 
     @mcp.tool(description="Free start times for the chosen services on a date (YYYY-MM-DD, India time). "

@@ -86,6 +86,8 @@ class Settings:
     whatsapp_phone_number_id: str = ""
     whatsapp_template_name: str = ""
     whatsapp_template_lang: str = "en"
+    whatsapp_review_template_name: str = ""
+    scheduler_enabled: bool = True
     extra: dict = field(default_factory=dict)
 
     @property
@@ -148,6 +150,8 @@ def _build_settings(env: dict[str, str]) -> Settings:
         whatsapp_phone_number_id=get("WHATSAPP_PHONE_NUMBER_ID"),
         whatsapp_template_name=get("WHATSAPP_TEMPLATE_NAME"),
         whatsapp_template_lang=get("WHATSAPP_TEMPLATE_LANG", "en"),
+        whatsapp_review_template_name=get("WHATSAPP_REVIEW_TEMPLATE_NAME"),
+        scheduler_enabled=_bool(get("SCHEDULER_ENABLED"), True),
     )
 
 

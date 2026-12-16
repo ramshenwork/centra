@@ -60,7 +60,7 @@ class PendingSignup(Base):
 class OtpCode(Base):
     __tablename__ = "otp_codes"
     id: Mapped[int] = mapped_column(primary_key=True)
-    purpose: Mapped[str] = mapped_column(String(32))          # signup | reset | manage_booking
+    purpose: Mapped[str] = mapped_column(String(32))          # signup | reset | manage_booking | business_phone | customer_phone
     target: Mapped[str] = mapped_column(String(254), index=True)  # lower-cased email, or +91 phone
     ref: Mapped[str] = mapped_column(String(64), default="")  # e.g. booking code
     code_hash: Mapped[str] = mapped_column(String(64))
@@ -225,6 +225,9 @@ class Booking(Base):
     manage_token_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
     manage_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     reminder_sent: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Customer verified their WhatsApp number (manage link) -> may get a rating link after the visit.
+    verified_phone: Mapped[str] = mapped_column(String(16), default="")   # +91XXXXXXXXXX that was verified
+    customer_phone_verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
@@ -293,3 +296,53 @@ class Notification(Base):
     body: Mapped[str] = mapped_column(String(255), default="")
     unread: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+# ---------------------------------------------------------------- ratings & feedback
+class ReviewInvite(Base):
+    """One private, one-time rating link per finished booking. Deleted 30 days after use or expiry."""
+    __tablename__ = "review_invites"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    booking_id: Mapped[int] = mapped_column(ForeignKey("bookings.id", ondelete="CASCADE"), unique=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    channels: Mapped[str] = mapped_column(String(40), default="")   # e.g. "email,whatsapp"
+    sent_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class Review(Base):
+    """A customer's star rating of a business (1-5 each). Deliberately holds NO booking or customer link."""
+    __tablename__ = "reviews"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"), index=True)
+    on_time: Mapped[int] = mapped_column(Integer)       # started at the booked time
+    time_valued: Mapped[int] = mapped_column(Integer)   # felt their time was valued
+    honoured: Mapped[int] = mapped_column(Integer)      # booking honoured as booked
+    book_again: Mapped[int] = mapped_column(Integer)    # would book them through CENTRA again
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class CentraFeedback(Base):
+    """Feedback about CENTRA itself, from the same private link. No business, booking or customer link.
+    The suggestion text is wiped once it has been emailed in the daily digest; the stars stay."""
+    __tablename__ = "centra_feedback"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ease_stars: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    suggestion: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class JobRun(Base):
+    """One row per daily job per India date: stops a job running twice and records how it went."""
+    __tablename__ = "job_runs"
+    __table_args__ = (UniqueConstraint("name", "run_date"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(40))
+    run_date: Mapped[date] = mapped_column(Date)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    outcome: Mapped[str] = mapped_column(String(20), default="running")   # running | ok | failed
+    detail: Mapped[str] = mapped_column(String(255), default="")
