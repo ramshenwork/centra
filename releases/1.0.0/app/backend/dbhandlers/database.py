@@ -111,7 +111,32 @@ def create_all() -> list[str]:
     _ = models
 
     Base.metadata.create_all(get_engine())
-    return ensure_columns()
+    return ensure_columns() + ensure_row_security()
+
+
+def ensure_row_security() -> list[str]:
+    """Postgres (Supabase) only: switch on row level security for every app table that lacks it.
+
+    Supabase can serve tables in the public schema through its own REST API; with RLS on and no
+    policies, that API can read or change nothing. The app is unaffected: it connects as the
+    tables' owner, which RLS does not apply to (RLS is not FORCEd). Safe to run on every start.
+    Returns e.g. ["rls:reviews"] for tables it changed."""
+    from sqlalchemy import text
+
+    engine = get_engine()
+    if engine.dialect.name != "postgresql":
+        return []
+    names = sorted(Base.metadata.tables)
+    changed = []
+    with engine.begin() as conn:
+        rows = conn.execute(text(
+            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = current_schema() AND c.relkind = 'r' AND NOT c.relrowsecurity "
+            "AND c.relname = ANY(:names)"), {"names": names}).scalars().all()
+        for table in rows:
+            conn.execute(text(f'ALTER TABLE "{table}" ENABLE ROW LEVEL SECURITY'))
+            changed.append(f"rls:{table}")
+    return changed
 
 
 def session_factory() -> sessionmaker:
