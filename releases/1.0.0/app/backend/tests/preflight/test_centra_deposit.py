@@ -278,3 +278,24 @@ def test_manual_bookings_never_take_the_centra_deposit(calls, app_client):
     with session_factory()() as db:
         b = db.query(Booking).filter_by(source="manual").one()
         assert b.deposit_mode == "" and b.deposit_paise == 0
+
+
+def test_deposit_numbers_follow_the_settings(app_client, monkeypatch):
+    """No fixed 10% / 15 minutes / 12 hours: terms page, dashboard and booking page follow the settings."""
+    from app_platform import config
+    c = app_client
+    terms = c.get("/terms").text
+    assert "{{" not in terms and "pay 10% of the bill" in terms and "at least 15 minutes" in terms and "within 12 hours" in terms
+    monkeypatch.setenv("CENTRA_DEPOSIT_ENABLED", "true")
+    monkeypatch.setenv("CENTRA_DEPOSIT_PERCENT", "12")
+    monkeypatch.setenv("LATE_CANCEL_MINUTES", "30")
+    monkeypatch.setenv("CHECKIN_GRACE_HOURS", "6")
+    config.reset_settings_cache()
+    terms = c.get("/terms").text
+    assert "pay 12% of the bill" in terms and "at least 30 minutes" in terms and "within 6 hours" in terms
+    biz, sid, d, times = _setup(c, "set@x.com", "cd-settings")
+    assert biz["depositPercent"] == 12 and biz["lateCancelMinutes"] == 30 and "12% of the bill" in biz["terms"]
+    state = c.get("/api/dashboard/state").json()
+    assert (state["centraDepositPercent"], state["lateCancelMinutes"], state["checkinGraceHours"]) == (12, 30, 6)
+    data = _book(c, "cd-settings", sid, d, times[0])
+    assert data["payment"]["amount"] == 6000 and data["payment"]["late_cancel_minutes"] == 30   # 12% of ₹500

@@ -20,7 +20,7 @@ Key rules:
   refunds the deposit.
 - CENTRA deposit (deposit_mode "centra", see services/payments/centra_deposit.py):
   when CENTRA_DEPOSIT_ENABLED is on and the business has a Razorpay linked
-  account, online / AI bookings pay 10% of the bill to CENTRA by Razorpay.
+  account, online / AI bookings pay CENTRA_DEPOSIT_PERCENT (10) of the bill to CENTRA by Razorpay.
   Its cancel rule is minutes-based (LATE_CANCEL_MINUTES), not refund_window_hours.
 - Quiet-hour offers (services/offers): an online / AI booking that starts inside
   an offer window gets that percent off the whole bill, snapshotted on the booking.

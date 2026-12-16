@@ -71,7 +71,16 @@ def forgot_page():
 
 @router.get("/terms")
 def terms_page():
-    return page("terms.html")
+    """The CENTRA deposit numbers in the terms follow the settings (CENTRA_DEPOSIT_PERCENT etc.)."""
+    from app_platform.config import get_settings
+
+    s = get_settings()
+    html = (PAGES / "terms.html").read_text(encoding="utf-8")
+    for key, value in (("{{DEPOSIT_PERCENT}}", s.centra_deposit_percent),
+                       ("{{LATE_CANCEL_MINUTES}}", s.late_cancel_minutes),
+                       ("{{CHECKIN_GRACE_HOURS}}", s.checkin_grace_hours)):
+        html = html.replace(key, str(value))
+    return HTMLResponse(html, headers=NO_CACHE)
 
 
 @router.get("/dashboard")

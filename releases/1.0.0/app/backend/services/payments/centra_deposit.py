@@ -1,7 +1,7 @@
 """
 services/payments/centra_deposit.py
 -----------------------------------
-The CENTRA booking deposit: the customer pays 10% of the bill (after any
+The CENTRA booking deposit: the customer pays CENTRA_DEPOSIT_PERCENT (default 10%) of the bill (after any
 quiet-hour offer) to CENTRA through Razorpay, and the rest at the shop.
 
 Switch: CENTRA_DEPOSIT_ENABLED (default off). It applies to a business only

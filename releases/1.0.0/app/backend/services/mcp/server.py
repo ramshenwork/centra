@@ -73,7 +73,7 @@ Then:
    create_booking's `note`.
 4. create_booking. Tell the user the booking code and give them the manage link (view, reschedule or cancel).
    If a deposit is required, follow the result's next_step exactly. There are two kinds:
-   - "centra": 10% of the bill paid online to CENTRA. The user opens the manage link within 10 minutes and pays
+   - "centra": a share of the bill (get_business deposit.percent) paid online to CENTRA. The user opens the manage link within 10 minutes and pays
      there (UPI, card, netbanking). After paying they get a 4-digit check-in PIN to tell the business on arrival.
    - "upi": paid by UPI straight to the business: give the user the UPI details from the result (upi_link opens
      PhonePe / Google Pay / CRED on a phone), tell them the slot is held for 10 minutes, and that after paying

@@ -155,6 +155,8 @@ def build_state(db: Session, biz: Business, now: datetime) -> dict:
         "ratings": ratings_of(db, biz.id),
         "offers": [offers_view(o) for o in offers_of(db, biz.id)],
         "centraDeposit": centra_deposit.active_for(biz),
+        "centraDepositPercent": s.centra_deposit_percent, "lateCancelMinutes": s.late_cancel_minutes,
+        "checkinGraceHours": s.checkin_grace_hours,
         "refundWindow": str(biz.refund_window_hours),
         "plan": biz.plan, "billing": "Monthly" if biz.billing == "monthly" else "6-month pack",
         "renewal": biz.plan_active_until.strftime("%b %d, %Y") if biz.plan_active_until else "",
