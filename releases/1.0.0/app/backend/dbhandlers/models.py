@@ -228,6 +228,14 @@ class Booking(Base):
     # Customer verified their WhatsApp number (manage link) -> may get a rating link after the visit.
     verified_phone: Mapped[str] = mapped_column(String(16), default="")   # +91XXXXXXXXXX that was verified
     customer_phone_verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # How the deposit is taken: "" (none) | "upi" (straight to the business) | "centra" (10% via Razorpay to CENTRA).
+    deposit_mode: Mapped[str] = mapped_column(String(10), default="")
+    # CENTRA deposit check-in: the owner enters the customer's 4-digit PIN (derived, never stored).
+    checked_in_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    checkin_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    # Quiet-hour offer snapshot: the percent taken off the whole bill and which offer gave it.
+    discount_percent: Mapped[int] = mapped_column(Integer, default=0)
+    offer_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
@@ -275,6 +283,11 @@ class Payment(Base):
     status: Mapped[str] = mapped_column(String(12), default="created")  # created | paid | failed | refunded
     refund_id: Mapped[str] = mapped_column(String(64), default="")
     payout_status: Mapped[str] = mapped_column(String(20), default="")  # deposits: route_held | manual_pending | ""
+    # CENTRA deposits only: the held Route transfer to the business and where the money ended up.
+    transfer_id: Mapped[str] = mapped_column(String(64), default="")
+    fee_paise: Mapped[int] = mapped_column(Integer, default=0)   # Razorpay's fee on the payment (incl. GST)
+    # "" | transfer_pending | held | release_pending | released | keep_pending | kept_by_centra | refunded
+    settlement: Mapped[str] = mapped_column(String(20), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -295,6 +308,20 @@ class Notification(Base):
     title: Mapped[str] = mapped_column(String(120))
     body: Mapped[str] = mapped_column(String(255), default="")
     unread: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+# ---------------------------------------------------------------- quiet-hour offers
+class Offer(Base):
+    """A percent off the whole bill for online bookings that START inside the window (local time)."""
+    __tablename__ = "offers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"), index=True)
+    percent: Mapped[int] = mapped_column(Integer)                  # 5-50
+    days: Mapped[list] = mapped_column(JSON, default=list)          # ["Mon", ...]
+    start_time: Mapped[str] = mapped_column(String(5))              # "HH:MM", window start (inclusive)
+    end_time: Mapped[str] = mapped_column(String(5))                # "HH:MM", window end (exclusive)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

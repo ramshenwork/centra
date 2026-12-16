@@ -88,6 +88,11 @@ class Settings:
     whatsapp_template_lang: str = "en"
     whatsapp_review_template_name: str = ""
     scheduler_enabled: bool = True
+    # CENTRA booking deposit (Razorpay Route): off until Razorpay keys + linked accounts exist.
+    centra_deposit_enabled: bool = False
+    centra_deposit_percent: int = 10
+    late_cancel_minutes: int = 15
+    checkin_grace_hours: int = 12
     extra: dict = field(default_factory=dict)
 
     @property
@@ -152,6 +157,10 @@ def _build_settings(env: dict[str, str]) -> Settings:
         whatsapp_template_lang=get("WHATSAPP_TEMPLATE_LANG", "en"),
         whatsapp_review_template_name=get("WHATSAPP_REVIEW_TEMPLATE_NAME"),
         scheduler_enabled=_bool(get("SCHEDULER_ENABLED"), True),
+        centra_deposit_enabled=_bool(get("CENTRA_DEPOSIT_ENABLED"), False),
+        centra_deposit_percent=int(get("CENTRA_DEPOSIT_PERCENT", "10")),
+        late_cancel_minutes=int(get("LATE_CANCEL_MINUTES", "15")),
+        checkin_grace_hours=int(get("CHECKIN_GRACE_HOURS", "12")),
     )
 
 

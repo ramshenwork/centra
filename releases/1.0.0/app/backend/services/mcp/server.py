@@ -42,6 +42,7 @@ from dbhandlers.database import session_factory, utcnow
 from dbhandlers.models import Business, Service, Staff
 from middlewares.rate_limit import check as rate_check
 from services.booking import engine
+from services.offers import service as offers_svc
 from services.reviews.service import ratings_for
 
 log = get_logger("mcp")
@@ -71,9 +72,14 @@ Then:
    If the business needs extra details (for example the customer's address for a home visit), put them in
    create_booking's `note`.
 4. create_booking. Tell the user the booking code and give them the manage link (view, reschedule or cancel).
-   If a deposit is required, it is paid by UPI straight to the business: give the user the UPI details from the
-   result (upi_link opens PhonePe / Google Pay / CRED on a phone), tell them the slot is held for 10 minutes, and
-   that after paying they must open the manage link and tap "I've paid". The business then confirms the booking.
+   If a deposit is required, follow the result's next_step exactly. There are two kinds:
+   - "centra": 10% of the bill paid online to CENTRA. The user opens the manage link within 10 minutes and pays
+     there (UPI, card, netbanking). After paying they get a 4-digit check-in PIN to tell the business on arrival.
+   - "upi": paid by UPI straight to the business: give the user the UPI details from the result (upi_link opens
+     PhonePe / Google Pay / CRED on a phone), tell them the slot is held for 10 minutes, and that after paying
+     they must open the manage link and tap "I've paid". The business then confirms the booking.
+Offers: some businesses give a percent off the whole bill for appointments that START in a quiet-hour window.
+check_availability marks those times with offer_percent; mention the offer when suggesting times.
 
 All times are 24-hour HH:MM in India time (Asia/Kolkata). Bookings can be made up to 2 months ahead.
 Only use information returned by these tools; if something is not listed, say you don't know.
@@ -343,7 +349,9 @@ def build_server() -> MCPServer:
             found.sort(key=lambda x: (x[0], x[1]))  # nearest first, then most search words matched
             top = found[:limit]
             scores = ratings_for(db, [b.id for _, _, _, b in top])
-            out = [{**_summary(b), "ratings": _ratings_text(scores.get(b.id)), "match": where} for _, _, where, b in top]
+            out = [{**_summary(b), "ratings": _ratings_text(scores.get(b.id)), "match": where,
+                    "offers": [o["label"] for o in (offers_svc.view(x) for x in offers_svc.offers_of(db, b.id))]}
+                   for _, _, where, b in top]
         log.info("mcp search results=%s", len(out))
         return {"businesses": out, "count": len(out),
                 "area_matched": any(x["match"] != "same city" for x in out),
@@ -404,9 +412,15 @@ def build_server() -> MCPServer:
                              break_time=(f"{st.break_start}–{st.break_end}" if st.break_start and st.break_end
                                          else None))
             staff.append(entry)
-        deposit = ({"required": True, "percent": data["depositPercent"],
-                    "full_refund_if_cancelled_hours_before": data["refundWindowHours"]}
-                   if data["depositEnabled"] else {"required": False})
+        if data["depositMode"] == "centra":
+            deposit = {"required": True, "kind": "centra", "percent": data["depositPercent"],
+                       "paid_to": "CENTRA, online", "goes_to_business": "when the customer checks in with their PIN",
+                       "full_refund_if_cancelled_minutes_before": data["lateCancelMinutes"]}
+        elif data["depositEnabled"]:
+            deposit = {"required": True, "kind": "upi", "percent": data["depositPercent"],
+                       "full_refund_if_cancelled_hours_before": data["refundWindowHours"]}
+        else:
+            deposit = {"required": False}
         return {
             **_summary(biz),
             "services": [{"id": s["id"], "name": s["name"], "minutes": s["minutes"], "price_inr": s["price"]}
@@ -417,6 +431,9 @@ def build_server() -> MCPServer:
             "deposit": deposit,
             "policies": data["terms"],
             "ratings": _ratings_text(data["ratings"]),
+            "offers": [{"percent": o["percent"], "days": o["days"], "from": o["start"], "until": o["end"],
+                        "applies_to": "the whole bill, when the appointment starts in this window"}
+                       for o in data["offers"]],
         }
 
     @mcp.tool(description="Free start times for the chosen services on a date (YYYY-MM-DD, India time). "
@@ -449,7 +466,8 @@ def build_server() -> MCPServer:
         else:
             note = "" if slots else ("This staff member is unavailable on this date; try 'any' or another date."
                                      if str(staff) != "any" else "No free times on this date; try another day.")
-        return {"date": d.isoformat(), "slots": [{"time": s["time"], "label": s["label"], "period": s["period"]}
+        return {"date": d.isoformat(), "slots": [{"time": s["time"], "label": s["label"], "period": s["period"],
+                                                  **({"offer_percent": s["offer"]} if s.get("offer") else {})}
                                                  for s in slots], "note": note}
 
     @mcp.tool(description="Book an appointment. Only call after the user has confirmed the business, services, "
@@ -486,7 +504,20 @@ def build_server() -> MCPServer:
             "staff": view["staff"], "services": [x["name"] for x in view["services"]],
             "manage_link": f"{s.base_url}/manage?token={token}",
         }
-        if payment:
+        if view["discount_percent"]:
+            result["offer"] = (f"{view['discount_percent']}% off the whole bill (quiet-hour offer)"
+                               + (f"; bill after the offer ₹{view['total']:,.2f}" if biz.show_pricing else ""))
+        if payment and payment.get("method") == "razorpay":
+            result["deposit_due_inr"] = payment["amount"] / 100
+            result["deposit_kind"] = "centra"
+            result["next_step"] = (f"Pay ₹{payment['amount'] / 100:,.2f} now ({payment['percent']}%) to CENTRA to hold "
+                                   f"the slot: the customer opens the manage link within 10 minutes and pays there. "
+                                   f"It goes to {biz.name} when they arrive and tell the business their check-in PIN "
+                                   "(shown on the manage page and in the confirmation email after paying). Full refund "
+                                   f"if they cancel at least {payment['late_cancel_minutes']} minutes before, or if "
+                                   f"{biz.name} cancels. No refund if they cancel later or don't come. Pay the rest "
+                                   f"(₹{payment['rest_inr']:,.2f}) at {biz.name}. Not confirmed until paid.")
+        elif payment:
             result["deposit_due_inr"] = payment["amount"] / 100
             result["deposit_upi"] = {"upi_id": payment["upi_id"], "payee": payment["payee"],
                                      "note": payment["note"], "upi_link": payment["upi_link"]}

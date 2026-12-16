@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app_platform.errors import bad_request, not_found
+from app_platform.errors import AppError, bad_request, not_found
 from app_platform.timeutil import WEEKDAY_NAMES, WEEKDAYS, is_valid_hhmm, to_minutes
 from dbhandlers.database import get_db, session_factory, utcnow
 from dbhandlers.models import (
@@ -34,7 +34,9 @@ from services.business import customer_lookup
 from services.business.closures import festivals
 from services.business.state import build_state
 from services.notifications.service import notify
-from services.payments import pricing
+from services.offers import insights as insights_svc
+from services.offers import service as offers_svc
+from services.payments import centra_deposit, pricing
 from services.payments.service import create_subscription_order
 from services.signup.service import check_slug
 from services.storage.logos import save_logo
@@ -487,6 +489,58 @@ def deposit_action(bid: int, body: DepositActionIn, ctx: Ctx = Depends(owner_ctx
     result = engine.owner_deposit_action(ctx.db, ctx.business, b, body.action, utcnow())
     ctx.db.commit()
     return {"ok": True, **result}
+
+
+class CheckInIn(BaseModel):
+    pin: str
+
+
+@router.post("/appointments/{bid}/check-in")
+def check_in(bid: int, body: CheckInIn, request: Request, ctx: Ctx = Depends(owner_ctx)):
+    """CENTRA deposit: the customer's 4-digit PIN releases the held deposit to the business."""
+    limit_ip(request, "check-in", 30, 600)
+    b = owned(ctx.db, Booking, bid, ctx.business.id)
+    try:
+        result = centra_deposit.check_in(ctx.db, ctx.business, b, body.pin, utcnow())
+    except AppError:
+        ctx.db.commit()  # keep the wrong-PIN count
+        raise
+    ctx.db.commit()
+    return {"ok": True, **result}
+
+
+# ------------------------------------------------------------------ quiet-hour offers & insights
+class OfferIn(BaseModel):
+    percent: int
+    days: list[str]
+    start: str
+    end: str
+
+
+@router.get("/insights")
+def get_insights(ctx: Ctx = Depends(owner_ctx)):
+    return insights_svc.insights(ctx.db, ctx.business, utcnow())
+
+
+@router.post("/offers")
+def add_offer(body: OfferIn, ctx: Ctx = Depends(owner_ctx)):
+    o = offers_svc.create_offer(ctx.db, ctx.business.id, body.percent, body.days, body.start, body.end)
+    ctx.db.commit()
+    return {"ok": True, "offer": offers_svc.view(o)}
+
+
+@router.put("/offers/{oid}")
+def edit_offer(oid: int, body: OfferIn, ctx: Ctx = Depends(owner_ctx)):
+    o = offers_svc.update_offer(ctx.db, ctx.business.id, oid, body.percent, body.days, body.start, body.end)
+    ctx.db.commit()
+    return {"ok": True, "offer": offers_svc.view(o)}
+
+
+@router.delete("/offers/{oid}")
+def remove_offer(oid: int, ctx: Ctx = Depends(owner_ctx)):
+    offers_svc.delete_offer(ctx.db, ctx.business.id, oid)
+    ctx.db.commit()
+    return {"ok": True}
 
 
 @router.post("/appointments/{bid}/reschedule")

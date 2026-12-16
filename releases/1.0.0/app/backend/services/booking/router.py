@@ -38,6 +38,8 @@ from services.auth.email_sender import otp_email, send_email
 from services.auth.otp import issue_otp, verify_otp
 from services.auth.passwords import normalize_email
 from services.booking import engine
+from services.offers import service as offers_svc
+from services.payments import centra_deposit
 from services.reviews.service import ratings_of
 
 router = APIRouter(tags=["public"])
@@ -55,10 +57,27 @@ def _initials(name: str) -> str:
     return "".join(p[0] for p in parts[:2]).upper() or "•"
 
 
+def deposit_mode(biz: Business) -> str:
+    """How online bookings at this business pay a deposit: "centra" | "upi" | ""."""
+    if centra_deposit.active_for(biz):
+        return "centra"
+    return "upi" if (biz.deposits_enabled and biz.upi_id) else ""
+
+
 def _terms(biz: Business) -> str:
-    deposit = (f"A deposit of {biz.deposit_percent}% of the booking total holds your slot. Cancel at least "
-               f"{biz.refund_window_hours} hours before your appointment for a full deposit refund; later "
-               "cancellations forfeit the deposit. " if biz.deposits_enabled else "")
+    mode = deposit_mode(biz)
+    if mode == "centra":
+        late = get_settings().late_cancel_minutes
+        deposit = (f"You pay {centra_deposit.percent()}% of the bill to CENTRA to hold your slot; it goes to "
+                   f"{biz.name} when you check in with your PIN. Full refund if you cancel at least {late} minutes "
+                   f"before, or if {biz.name} cancels. No refund if you cancel later or don't come. "
+                   f"Pay the rest at {biz.name}. ")
+    elif mode == "upi":
+        deposit = (f"A deposit of {biz.deposit_percent}% of the booking total holds your slot. Cancel at least "
+                   f"{biz.refund_window_hours} hours before your appointment for a full deposit refund; later "
+                   "cancellations forfeit the deposit. ")
+    else:
+        deposit = ""
     return (deposit + "If the business has to close on a day you have booked, it will contact you directly, or "
             f"you can call it on {biz.phone}. CENTRA provides the booking software only and is not responsible "
             "for a business closing on a booked day. Phone numbers are not verified; a wrong or fake number is the "
@@ -71,13 +90,16 @@ def public_business(db: Session, biz: Business, now) -> dict:
     services = db.scalars(select(Service).where(Service.business_id == biz.id, Service.shown.is_(True))
                           .order_by(Service.sort, Service.id)).all()
     staff = db.scalars(select(Staff).where(Staff.business_id == biz.id, Staff.shown.is_(True)).order_by(Staff.id)).all()
+    mode = deposit_mode(biz)
     return {
         "slug": biz.slug, "name": biz.name, "address": engine.full_address(biz),
         "phone": biz.phone, "logo": biz.logo_url, "type": biz.business_type,
         "hours": f"{label_12h(biz.open_time)} – {label_12h(biz.close_time)}",
         "days": biz.working_days or [], "prices": biz.show_pricing, "allowMultiple": biz.allow_multiple,
-        "depositEnabled": biz.deposits_enabled, "depositPercent": biz.deposit_percent,
-        "refundWindowHours": biz.refund_window_hours,
+        "depositEnabled": mode != "", "depositMode": mode,
+        "depositPercent": centra_deposit.percent() if mode == "centra" else biz.deposit_percent,
+        "refundWindowHours": biz.refund_window_hours, "lateCancelMinutes": get_settings().late_cancel_minutes,
+        "offers": [offers_svc.view(o) for o in offers_svc.offers_of(db, biz.id)],
         "services": [{"id": s.id, "name": s.name, "description": s.description, "minutes": s.duration_min,
                       "price": (s.price_paise / 100) if biz.show_pricing else None,
                       "depositBase": s.price_paise / 100}

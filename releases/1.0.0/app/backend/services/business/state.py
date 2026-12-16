@@ -20,6 +20,8 @@ from dbhandlers.models import (
 )
 from services.booking.engine import DEPOSIT_LABELS, STATUS_LABELS, expire_holds, today_local
 from services.business.closures import festivals, missing_festival_years
+from services.offers.service import offers_of, view as offers_view
+from services.payments import centra_deposit
 from services.reviews.service import ratings_of
 from services.business.areas import areas_limit
 from services.reports.service import payments_summary, reports
@@ -91,7 +93,8 @@ def build_state(db: Session, biz: Business, now: datetime) -> dict:
             "staffId": b.staff_id, "status": STATUS_LABELS.get(b.status, b.status), "statusCode": b.status,
             "deposit": DEPOSIT_LABELS.get(b.deposit_status, b.deposit_status), "depositCode": b.deposit_status,
             "depositAmount": b.deposit_paise / 100, "upiRef": b.upi_ref, "note": b.note,
-            "source": b.source,
+            "source": b.source, "depositMode": b.deposit_mode, "checkedIn": bool(b.checked_in_at),
+            "pinLocked": b.checkin_attempts >= centra_deposit.MAX_PIN_TRIES, "discount": b.discount_percent,
         })
     all_counts = defaultdict(int)
     all_last: dict[int, date] = {}
@@ -150,6 +153,8 @@ def build_state(db: Session, biz: Business, now: datetime) -> dict:
         "upiId": biz.upi_id, "upiName": biz.upi_name,
         "phoneVerified": bool(biz.phone_verified_at), "phoneRequired": s.phone_verify_required,
         "ratings": ratings_of(db, biz.id),
+        "offers": [offers_view(o) for o in offers_of(db, biz.id)],
+        "centraDeposit": centra_deposit.active_for(biz),
         "refundWindow": str(biz.refund_window_hours),
         "plan": biz.plan, "billing": "Monthly" if biz.billing == "monthly" else "6-month pack",
         "renewal": biz.plan_active_until.strftime("%b %d, %Y") if biz.plan_active_until else "",

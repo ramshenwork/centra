@@ -88,6 +88,14 @@ ADDED_COLUMNS = [
     ("bookings", "upi_ref", {"postgresql": "VARCHAR(40) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(40) NOT NULL DEFAULT ''"}),
     ("bookings", "verified_phone", {"postgresql": "VARCHAR(16) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(16) NOT NULL DEFAULT ''"}),
     ("bookings", "customer_phone_verified_at", {"postgresql": "TIMESTAMP NULL", "sqlite": "DATETIME NULL"}),
+    ("bookings", "deposit_mode", {"postgresql": "VARCHAR(10) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(10) NOT NULL DEFAULT ''"}),
+    ("bookings", "checked_in_at", {"postgresql": "TIMESTAMP NULL", "sqlite": "DATETIME NULL"}),
+    ("bookings", "checkin_attempts", {"postgresql": "INTEGER NOT NULL DEFAULT 0", "sqlite": "INTEGER NOT NULL DEFAULT 0"}),
+    ("bookings", "discount_percent", {"postgresql": "INTEGER NOT NULL DEFAULT 0", "sqlite": "INTEGER NOT NULL DEFAULT 0"}),
+    ("bookings", "offer_id", {"postgresql": "INTEGER NULL", "sqlite": "INTEGER NULL"}),
+    ("payments", "transfer_id", {"postgresql": "VARCHAR(64) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(64) NOT NULL DEFAULT ''"}),
+    ("payments", "fee_paise", {"postgresql": "INTEGER NOT NULL DEFAULT 0", "sqlite": "INTEGER NOT NULL DEFAULT 0"}),
+    ("payments", "settlement", {"postgresql": "VARCHAR(20) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(20) NOT NULL DEFAULT ''"}),
 ]
 
 

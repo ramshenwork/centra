@@ -18,6 +18,7 @@ Route docs; check them against the live docs before switching it on.
 from __future__ import annotations
 
 import hashlib
+import math
 import hmac
 import secrets
 
@@ -121,3 +122,66 @@ def route_transfers(linked_account_id: str, amount_paise: int, hold_until_unix: 
         "account": linked_account_id, "amount": amount_paise, "currency": "INR",
         "on_hold": 1, "on_hold_until": hold_until_unix,
     }]
+
+
+# ---------------------------------------------------------------- CENTRA deposits (Route, held transfers)
+# The customer's 10% deposit is captured into CENTRA's own Razorpay account. Once it is captured, a
+# transfer of (deposit - Razorpay's fee) is created to the business's linked account ON HOLD, so the
+# money cannot be settled to the business until CENTRA releases it (check-in PIN) or reverses it
+# (late cancel / no-show). Request shapes follow Razorpay's Route docs ("Transfer via Payments",
+# "Modify Settlement Hold for Transfers", "Reverse Transfers"); they have NOT been exercised against
+# the live API yet: check them with test keys before switching CENTRA_DEPOSIT_ENABLED on.
+def mock_fee(amount_paise: int) -> int:
+    """Development stand-in for Razorpay's fee: 2% + 18% GST on the fee."""
+    return math.ceil(amount_paise * 0.02 * 1.18)
+
+
+def _call(method: str, path: str, payload: dict | None, what: str) -> dict:
+    try:
+        r = httpx.request(method, f"{API}{path}", json=payload, auth=_auth(), timeout=20)
+    except httpx.HTTPError as exc:
+        log.error("%s network error %s", what, type(exc).__name__,
+                  extra={"event": f"gateway.{what}.network"})
+        raise GatewayError() from exc
+    if r.status_code >= 300:
+        log.error("%s failed status=%s", what, r.status_code, extra={"event": f"gateway.{what}.failed"})
+        raise GatewayError()
+    return r.json()
+
+
+def create_held_transfer(payment_id: str, linked_account_id: str, amount_paise: int, hold_until_unix: int,
+                         notes: dict) -> str:
+    """POST /payments/{id}/transfers with on_hold=1. Returns the transfer id (trf_...)."""
+    if is_mock():
+        return f"trf_mock_{secrets.token_hex(6)}"
+    data = _call("POST", f"/payments/{payment_id}/transfers", {"transfers": [{
+        "account": linked_account_id, "amount": amount_paise, "currency": "INR", "notes": notes,
+        "on_hold": 1, "on_hold_until": hold_until_unix,
+    }]}, "transfer")
+    items = data.get("items") or []
+    if not items or not items[0].get("id"):
+        log.error("transfer response had no id", extra={"event": "gateway.transfer.no_id"})
+        raise GatewayError()
+    return items[0]["id"]
+
+
+def release_transfer(transfer_id: str) -> None:
+    """PATCH /transfers/{id} on_hold=0: the business's share settles on its normal cycle."""
+    if is_mock():
+        return
+    _call("PATCH", f"/transfers/{transfer_id}", {"on_hold": 0}, "release")
+
+
+def move_transfer_hold(transfer_id: str, hold_until_unix: int) -> None:
+    """PATCH /transfers/{id}: keep holding, until a new time (used after a reschedule)."""
+    if is_mock():
+        return
+    _call("PATCH", f"/transfers/{transfer_id}", {"on_hold": 1, "on_hold_until": hold_until_unix}, "hold_move")
+
+
+def reverse_transfer(transfer_id: str, amount_paise: int) -> str:
+    """POST /transfers/{id}/reversals: pulls the held share back into CENTRA's account."""
+    if is_mock():
+        return f"rvrsl_mock_{secrets.token_hex(6)}"
+    data = _call("POST", f"/transfers/{transfer_id}/reversals", {"amount": amount_paise}, "reversal")
+    return data.get("id", "")

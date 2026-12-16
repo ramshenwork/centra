@@ -12,6 +12,7 @@ after an hour; a run stuck as "running" for 2 hours is taken over.
 Jobs, in order:
   review_invites   private rating links for visits that just happened
   feedback_digest  the daily CENTRA feedback email to SUPPORT_EMAIL
+  deposit_settlement  CENTRA deposits: retry parked Razorpay steps; keep deposits with no check-in
 
 Every run logs job.started / job.finished / job.failed with its counts.
 Switch it off with SCHEDULER_ENABLED=false (tests do, and call run_due_jobs).
@@ -29,6 +30,7 @@ from app_platform.logger import get_logger
 from app_platform.timeutil import local_now
 from dbhandlers.database import session_factory, utcnow
 from dbhandlers.models import JobRun
+from services.payments import centra_deposit
 from services.reviews import service as reviews
 
 log = get_logger("jobs")
@@ -36,7 +38,8 @@ RUN_AFTER_HOUR = 10          # India time
 CHECK_EVERY_SECONDS = 300
 RETRY_FAILED_AFTER = timedelta(hours=1)
 TAKE_OVER_STUCK_AFTER = timedelta(hours=2)
-JOBS = (("review_invites", reviews.send_review_invites), ("feedback_digest", reviews.send_feedback_digest))
+JOBS = (("review_invites", reviews.send_review_invites), ("feedback_digest", reviews.send_feedback_digest),
+        ("deposit_settlement", centra_deposit.sweep))
 
 
 def _claim(db, name: str, now: datetime) -> bool:

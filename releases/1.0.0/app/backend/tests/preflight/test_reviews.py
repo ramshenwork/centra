@@ -195,12 +195,16 @@ def test_scheduler_runs_each_job_once_a_day_after_10_ist(app_client):
     from services.jobs import scheduler
     morning = datetime(2027, 1, 5, 3, 0)     # 08:30 India time
     later = datetime(2027, 1, 5, 5, 0)       # 10:30 India time
-    assert scheduler.run_due_jobs(morning) == {"review_invites": "not due", "feedback_digest": "not due"}
+    assert scheduler.run_due_jobs(morning) == {"review_invites": "not due", "feedback_digest": "not due",
+                                               "deposit_settlement": "not due"}
     first = scheduler.run_due_jobs(later)
     assert isinstance(first["review_invites"], dict) and isinstance(first["feedback_digest"], dict)
-    assert scheduler.run_due_jobs(later + timedelta(hours=3)) == {"review_invites": "done", "feedback_digest": "done"}
+    assert first["deposit_settlement"] == "retried=0 kept=0"
+    assert scheduler.run_due_jobs(later + timedelta(hours=3)) == {"review_invites": "done", "feedback_digest": "done",
+                                                                  "deposit_settlement": "done"}
     with session_factory()() as db:
-        assert sorted((r.name, r.outcome) for r in db.query(JobRun).all()) == [("feedback_digest", "ok"),
+        assert sorted((r.name, r.outcome) for r in db.query(JobRun).all()) == [("deposit_settlement", "ok"),
+                                                                              ("feedback_digest", "ok"),
                                                                               ("review_invites", "ok")]
     # Next India day runs again.
     assert isinstance(scheduler.run_due_jobs(later + timedelta(days=1))["review_invites"], dict)

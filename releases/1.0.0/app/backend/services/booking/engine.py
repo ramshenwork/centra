@@ -18,6 +18,12 @@ Key rules:
 - Customer cancels at least `refund_window_hours` before the start: full
   deposit refund. Later: deposit forfeited. The owner cancelling always
   refunds the deposit.
+- CENTRA deposit (deposit_mode "centra", see services/payments/centra_deposit.py):
+  when CENTRA_DEPOSIT_ENABLED is on and the business has a Razorpay linked
+  account, online / AI bookings pay 10% of the bill to CENTRA by Razorpay.
+  Its cancel rule is minutes-based (LATE_CANCEL_MINUTES), not refund_window_hours.
+- Quiet-hour offers (services/offers): an online / AI booking that starts inside
+  an offer window gets that percent off the whole bill, snapshotted on the booking.
 """
 from __future__ import annotations
 
@@ -50,7 +56,8 @@ from services.booking.availability import (
 )
 from services.business.closures import closed_by_rules
 from services.booking import upi
-from services.payments import gateway
+from services.offers import service as offers_svc
+from services.payments import centra_deposit, gateway
 
 log = get_logger("booking")
 
@@ -212,8 +219,15 @@ def availability(db: Session, biz: Business, service_ids: list[int], staff_choic
     day = build_day(db, biz, services, d, now)
     choice = staff_choice if staff_choice == "any" else int(staff_choice)
     slots = compute_slots(day, choice)
+    offers = offers_svc.offers_of(db, biz.id)
+
+    def offer_pct(hhmm: str) -> int:
+        o = offers_svc.best_offer(offers, d, hhmm) if offers else None
+        return o.percent if o else 0
+
     out = {"date": d.isoformat(), "closed": False, "slots": [
-        {"time": s["time"], "label": s["label"], "period": s["period"]} for s in slots]}
+        {"time": s["time"], "label": s["label"], "period": s["period"], "offer": offer_pct(s["time"])}
+        for s in slots]}
     if not slots:
         longest = longest_window(day, choice)
         if day.duration > longest:
@@ -345,12 +359,23 @@ def create_booking(db: Session, biz: Business, nb: NewBooking, now: datetime) ->
         if staff_id == -1:
             raise conflict("That time was just taken. Please choose another slot.", code="slot_taken")
         total = sum(s.price_paise for s in services)
+        offer = None
+        if nb.source in offers_svc.OFFER_SOURCES:
+            offer = offers_svc.best_offer(offers_svc.offers_of(db, biz.id), nb.date, nb.time)
+            if offer is not None:
+                total = offers_svc.discounted(total, offer.percent)
         duration = day.duration
         start_utc = local_to_utc(nb.date, nb.time)
         end_utc = start_utc + timedelta(minutes=duration)
         customer = _upsert_customer(db, biz, name, email, phone)
-        takes_deposits = biz.deposits_enabled and bool(biz.upi_id)  # deposits need somewhere to be paid
-        deposit = math.ceil(total * biz.deposit_percent / 100) if (takes_deposits and total > 0) else 0
+        mode = ""
+        if nb.source != "manual" and centra_deposit.active_for(biz):
+            mode = "centra"                       # 10% to CENTRA by Razorpay; replaces the UPI deposit
+            deposit = centra_deposit.amount_for(total)
+        else:
+            takes_deposits = biz.deposits_enabled and bool(biz.upi_id)  # deposits need somewhere to be paid
+            deposit = math.ceil(total * biz.deposit_percent / 100) if (takes_deposits and total > 0) else 0
+            mode = "upi" if deposit else ""
         if nb.source == "manual":
             status = nb.status or "confirmed"
             if status not in ("confirmed", "requested", "awaiting_payment"):
@@ -359,6 +384,8 @@ def create_booking(db: Session, biz: Business, nb: NewBooking, now: datetime) ->
                 deposit = 0
         else:
             status = "awaiting_payment" if deposit else "confirmed"
+        if not deposit:
+            mode = ""
         b = Booking(
             business_id=biz.id, code=_new_code(db), customer_id=customer.id, staff_id=staff_id,
             start_at=start_utc, end_at=end_utc, local_date=nb.date, status=status,
@@ -366,6 +393,7 @@ def create_booking(db: Session, biz: Business, nb: NewBooking, now: datetime) ->
             deposit_status="pending" if deposit else "not_required",
             hold_expires_at=(now + timedelta(minutes=get_settings().booking_hold_minutes)) if status == "awaiting_payment" else None,
             refund_window_hours=biz.refund_window_hours, note=(nb.note or "")[:500], source=nb.source,
+            deposit_mode=mode, discount_percent=offer.percent if offer else 0, offer_id=offer.id if offer else None,
         )
         b.items = [BookingItem(service_id=s.id, name=s.name, price_paise=s.price_paise, duration_min=s.duration_min)
                    for s in services]
@@ -374,7 +402,8 @@ def create_booking(db: Session, biz: Business, nb: NewBooking, now: datetime) ->
         db.flush()
     log.info("booking created business=%s booking=%s status=%s customer=%s", biz.id, b.code, status, mask_email(email),
              extra={"event": "booking.created", "business_id": biz.id, "booking": b.code, "status": status,
-                    "source": nb.source, "deposit_paise": deposit})
+                    "source": nb.source, "deposit_paise": deposit, "deposit_mode": mode,
+                    "discount_percent": b.discount_percent})
     return b, token
 
 
@@ -436,6 +465,8 @@ def deposit_order(db: Session, biz: Business, b: Booking, now: datetime) -> dict
         b.status, b.deposit_status = "expired", "expired"
         db.flush()
         raise AppError(410, "hold_expired", "The slot hold expired. Please book again.")
+    if b.deposit_mode == "centra":
+        return centra_deposit.checkout(db, biz, b, now)
     if not biz.upi_id:
         raise bad_request("This business isn't taking deposits right now. Please contact it directly.",
                           code="deposits_unavailable")
@@ -459,6 +490,8 @@ def claim_deposit(db: Session, biz: Business, b: Booking, ref: str, now: datetim
         db.refresh(b)
         if b.status != "awaiting_payment" or not b.deposit_paise:
             raise bad_request("This booking isn't waiting for a payment.", code="not_awaiting_payment")
+        if b.deposit_mode == "centra":
+            raise bad_request("This deposit is paid online; CENTRA confirms it automatically.", code="paid_online")
         if b.deposit_status == "claimed":
             return {"status": b.status, "deposit_status": b.deposit_status, "already": True}
         if b.hold_expires_at and b.hold_expires_at <= now:
@@ -493,6 +526,9 @@ def owner_deposit_action(db: Session, biz: Business, b: Booking, action: str, no
     with _business_lock(biz.id):
         _lock_business_row(db, biz.id)
         db.refresh(b)
+        if b.deposit_mode == "centra":
+            raise bad_request("This deposit was paid online to CENTRA; it is confirmed automatically.",
+                              code="paid_online")
         if action == "received":
             if b.status != "awaiting_payment" or b.deposit_status not in ("claimed", "pending"):
                 raise bad_request("This booking isn't waiting for a deposit.", code="not_awaiting_payment")
@@ -535,6 +571,8 @@ def confirm_deposit(db: Session, payment: Payment, now: datetime) -> str:
         return "missing"
     if b.status == "awaiting_payment" and b.hold_expires_at and b.hold_expires_at > now:
         b.status, b.deposit_status, b.hold_expires_at = "confirmed", "paid", None
+        if b.deposit_mode == "centra":
+            centra_deposit.hold(db, biz, b, payment)
         _after_confirm(db, biz, b)
         return "confirmed"
     if b.status in ("awaiting_payment", "expired"):
@@ -551,6 +589,8 @@ def confirm_deposit(db: Session, payment: Payment, now: datetime) -> str:
                 still_free = hhmm in {s["time"] for s in compute_slots(day, choice)}
             if still_free and b.start_at > now:
                 b.status, b.deposit_status, b.hold_expires_at = "confirmed", "paid", None
+                if b.deposit_mode == "centra":
+                    centra_deposit.hold(db, biz, b, payment)
                 _after_confirm(db, biz, b)
                 return "confirmed"
         payment.refund_id = gateway.refund(payment.payment_id, payment.amount_paise,
@@ -560,6 +600,13 @@ def confirm_deposit(db: Session, payment: Payment, now: datetime) -> str:
         _email_customer(db, biz, b, "Your booking couldn't be held",
                         "Your payment arrived after the slot hold ended and the time was taken. "
                         "Your deposit has been refunded in full.")
+        return "refunded"
+    if b.deposit_mode == "centra" and b.deposit_status != "paid":
+        # Paid for a booking that was already cancelled / denied meanwhile: nothing to hold it for.
+        centra_deposit.refund(db, b, payment, "booking_not_live")
+        _email_customer(db, biz, b, f"Payment refunded: {biz.name}",
+                        f"Your payment for booking {b.code} arrived after the booking was cancelled, "
+                        "so it has been refunded in full.")
         return "refunded"
     return b.status
 
@@ -585,7 +632,18 @@ def send_confirmation(db: Session, biz: Business, b: Booking, token: str | None)
         f"Address: {biz.address}, {biz.city}",
         f"Business phone: {biz.phone}",
     ]
-    if b.deposit_paise:
+    if b.discount_percent:
+        lines.append(f"Offer: {b.discount_percent}% off · bill after the offer ₹{b.total_paise / 100:,.2f}")
+    if b.deposit_paise and b.deposit_mode == "centra":
+        rest = max(b.total_paise - b.deposit_paise, 0)
+        lines += [
+            f"Deposit paid to CENTRA: ₹{b.deposit_paise / 100:,.2f}. Pay the rest (₹{rest / 100:,.2f}) at {biz.name}.",
+            f"Your check-in PIN: {centra_deposit.pin_for(b)}",
+            f"Tell {biz.name} this PIN when you arrive: that is how your deposit reaches them. Don't share it before.",
+            f"Full refund if you cancel at least {get_settings().late_cancel_minutes} minutes before, or if "
+            f"{biz.name} cancels. No refund if you cancel later or don't come.",
+        ]
+    elif b.deposit_paise:
         lines.append(f"Deposit paid: ₹{b.deposit_paise / 100:,.2f}")
         lines.append(f"Cancel at least {b.refund_window_hours} hours before for a full deposit refund.")
     lines += ["", f"View, reschedule or cancel: {link}", "This link works until your appointment time."]
@@ -615,8 +673,22 @@ def _refund_deposit(db: Session, b: Booking) -> bool:
 def cancel_booking(db: Session, biz: Business, b: Booking, by: str, now: datetime) -> dict:
     if b.status not in ("awaiting_payment", "requested", "confirmed"):
         raise bad_request("This booking can't be cancelled any more.")
+    if b.checked_in_at:
+        raise bad_request("This customer has already checked in, so the booking can't be cancelled.",
+                          code="checked_in")
     refunded = forfeited = refund_due = False
-    if b.deposit_status == "paid":
+    if b.deposit_mode == "centra" and b.deposit_status == "paid":
+        p = centra_deposit.payment_for(db, b)
+        outcome = centra_deposit.cancel_outcome(b, by, now)
+        if p is None:
+            forfeited = outcome == "keep"
+        elif outcome == "refund":
+            centra_deposit.refund(db, b, p, f"cancelled_by_{by}")   # GatewayError -> nothing changes
+            refunded = True
+        else:
+            centra_deposit.keep(db, b, p, "late_cancel")
+            forfeited = True
+    elif b.deposit_status == "paid":
         hours_left = (b.start_at - now) / timedelta(hours=1)
         if by == "owner" or hours_left >= b.refund_window_hours:
             refunded = _refund_deposit(db, b)
@@ -643,7 +715,10 @@ def cancel_booking(db: Session, biz: Business, b: Booking, by: str, now: datetim
     who = "Customer" if by == "customer" else "You"
     notify(db, biz, "Cancellation", "Booking cancelled", f"{who} cancelled · " + booking_line(b, customer.name, b.items),
            email_owner=(by == "customer"))
+    late = get_settings().late_cancel_minutes
     note = ("Your deposit will be refunded in full." if refunded else
+            f"Because you cancelled less than {late} minutes before the appointment, the deposit is not refunded."
+            if forfeited and b.deposit_mode == "centra" else
             f"{biz.name} will send your deposit back to the UPI account you paid from." if refund_due else
             "Because this was within the cancellation window, the deposit is not refunded." if forfeited else "")
     if refund_due:
@@ -693,12 +768,21 @@ def reschedule_booking(db: Session, biz: Business, b: Booking, new_date: date, n
         if not (0 <= start_min < 24 * 60):
             raise bad_request("Choose a valid time.")
         duration = sum(i.duration_min for i in b.items) or day.duration
+        if b.source in offers_svc.OFFER_SOURCES:
+            # The offer follows the new time; the deposit already paid stays as it is.
+            listed = sum(i.price_paise for i in b.items)
+            offer = offers_svc.best_offer(offers_svc.offers_of(db, biz.id), new_date, new_time)
+            b.discount_percent = offer.percent if offer else 0
+            b.offer_id = offer.id if offer else None
+            b.total_paise = offers_svc.discounted(listed, b.discount_percent) if offer else listed
         b.start_at = local_to_utc(new_date, new_time)
         b.end_at = b.start_at + timedelta(minutes=duration)
         b.local_date = new_date
         b.manage_token_expires_at = b.start_at
         b.reminder_sent = False
         db.flush()
+    if b.deposit_mode == "centra":
+        centra_deposit.move_hold(b, centra_deposit.payment_for(db, b))
     from services.notifications.service import booking_line, notify
 
     customer = db.get(Customer, b.customer_id)
@@ -721,6 +805,13 @@ def booking_public_view(db: Session, biz: Business, b: Booking) -> dict:
         "total": b.total_paise / 100, "deposit": b.deposit_paise / 100,
         "deposit_status": b.deposit_status, "deposit_label": DEPOSIT_LABELS.get(b.deposit_status, b.deposit_status),
         "refund_window_hours": b.refund_window_hours,
+        "deposit_mode": b.deposit_mode, "late_cancel_minutes": get_settings().late_cancel_minutes,
+        "discount_percent": b.discount_percent, "list_total": sum(i.price_paise for i in b.items) / 100,
+        "pay_at_shop": max(b.total_paise - b.deposit_paise, 0) / 100,
+        "checked_in": bool(b.checked_in_at),
+        # Only the customer's own views carry the PIN (manage link / booking page); the owner dashboard never does.
+        "checkin_pin": (centra_deposit.pin_for(b) if b.deposit_mode == "centra" and b.deposit_status == "paid"
+                        and not b.checked_in_at and b.status in ("requested", "confirmed") else None),
         "customer": {"name": c.name, "email": c.email, "phone": c.phone} if c else None,
         "note": b.note,
         "hold_expires_at": b.hold_expires_at.isoformat() + "Z" if b.hold_expires_at else None,
