@@ -17,17 +17,26 @@ def store_state(slug: str, type_: str = "kirana", payment: str = "shop", **pk) -
             "pickup": {"payment": payment, **pk}, "plan": "Store", "billing": "monthly"}
 
 
-@pytest.fixture()
-def store_price(monkeypatch):
-    """The Store plan price is a placeholder (null) in pricing.json; tests set one."""
+def _set_store_price(monkeypatch, amount):
     from services.payments import pricing
     real = pricing.config
 
     def cfg():
         c = json.loads(json.dumps(real()))
-        c["plans"]["Store"]["monthly"]["amount"] = 199
+        c["plans"]["Store"]["monthly"]["amount"] = amount
         return c
     monkeypatch.setattr(pricing, "config", cfg)
+
+
+@pytest.fixture()
+def store_price(monkeypatch):
+    """Pin a test price so these tests don't depend on the live pricing.json value."""
+    _set_store_price(monkeypatch, 199)
+
+
+def test_store_price_from_config():
+    from services.payments import pricing
+    assert pricing.public_table()["plans"]["Store"]["monthly"]["amount"] == 720
 
 
 def signup_store(client, email: str, slug: str, **kw):
@@ -53,7 +62,8 @@ def order(client, slug, lines, email="cust@example.com", phone="9876543210"):
         "items": [{"product_id": p, "qty": q} for p, q in lines], "name": "Asha", "phone": phone, "email": email})
 
 
-def test_store_price_unset_blocks_payment(app_client):
+def test_store_price_unset_blocks_payment(app_client, monkeypatch):
+    _set_store_price(monkeypatch, None)
     c = app_client
     c.post("/api/signup/start", json={"name": "O", "email": "s0@example.com", "phone": "", "password": "Passw0rd!",
                                       "confirm": "Passw0rd!", "terms": True})
