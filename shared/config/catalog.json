@@ -965,5 +965,11 @@
     ]
    }
   }
+ ],
+ "store_types": [
+  {"key": "kirana", "name": "Kirana / grocery", "icon": "🛒"},
+  {"key": "medical", "name": "Medical store", "icon": "💊"},
+  {"key": "stationery", "name": "Stationery", "icon": "✏️"},
+  {"key": "bakery", "name": "Bakery / sweets", "icon": "🧁"}
  ]
 }

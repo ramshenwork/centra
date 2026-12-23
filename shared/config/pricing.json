@@ -4,7 +4,9 @@
  "offer_label": "30% off · starting offer",
  "plans": {
   "Base": {"monthly": {"amount": 479, "months": 1}, "pack": {"amount": 1689, "months": 6}},
-  "Top":  {"monthly": {"amount": 889, "months": 1}, "pack": {"amount": 2169, "months": 6}}
+  "Top":  {"monthly": {"amount": 889, "months": 1}, "pack": {"amount": 2169, "months": 6}},
+  "Store": {"monthly": {"amount": null, "months": 1}}
  },
+ "_store_note": "Store plan (product stores) is monthly only. amount null = price not decided yet: store sign-ups can't pay until it is set.",
  "first_time_top_free_months": {"monthly": 1, "pack": 1}
 }

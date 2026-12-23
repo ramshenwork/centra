@@ -60,6 +60,50 @@ def closure_dict(c: Closure) -> dict:
     return out
 
 
+def store_state(db: Session, biz: Business, now: datetime) -> dict:
+    """Extra state for product stores (kind == "product")."""
+    from sqlalchemy import func
+
+    from dbhandlers.models import PickupOrder, Product
+    from services.store import catalog, pickup
+
+    pickup.expire_due(db, now, biz.id)
+    db.commit()
+    open_counts = dict(db.execute(select(PickupOrder.status, func.count()).where(
+        PickupOrder.business_id == biz.id, PickupOrder.status.in_(pickup.OPEN)).group_by(PickupOrder.status)).all())
+    claimed = db.scalar(select(func.count()).select_from(PickupOrder).where(
+        PickupOrder.business_id == biz.id, PickupOrder.pay_status == "claimed", PickupOrder.status.in_(pickup.OPEN))) or 0
+    refund_due = db.scalar(select(func.count()).select_from(PickupOrder).where(
+        PickupOrder.business_id == biz.id, PickupOrder.pay_status == "refund_due")) or 0
+    rows = db.execute(select(Product.active, Product.price_paise, Product.stock_qty, Product.reserved_qty).where(
+        Product.business_id == biz.id)).all()
+    today_start = now - timedelta(hours=to_local(now).hour, minutes=to_local(now).minute)
+    collected = db.scalars(select(PickupOrder).where(PickupOrder.business_id == biz.id,
+                                                     PickupOrder.status == "collected",
+                                                     PickupOrder.collected_at >= today_start)).all()
+    t = catalog.store_type(biz.business_type) or {}
+    return {
+        "storeType": {"key": biz.business_type, "name": t.get("name", biz.category), "icon": t.get("icon", "🛍")},
+        "pickupPayment": biz.pickup_payment, "pickupPayMode": pickup.pay_mode(biz),
+        "pickupOnline": pickup.online_active(biz),
+        "pickupTimers": {"accept": s_get().pickup_accept_minutes, "pay": s_get().pickup_pay_minutes,
+                         "collect": s_get().pickup_collect_hours},
+        "storeStats": {
+            "requested": open_counts.get("requested", 0), "accepted": open_counts.get("accepted", 0),
+            "ready": open_counts.get("ready", 0), "claimed": claimed, "refundDue": refund_due,
+            "products": sum(1 for r in rows if r.active), "listed": sum(1 for r in rows if r.active and r.price_paise > 0),
+            "needPrice": sum(1 for r in rows if r.active and r.price_paise <= 0),
+            "outOfStock": sum(1 for r in rows if r.active and r.price_paise > 0 and r.stock_qty - r.reserved_qty <= 0),
+            "reservedUnits": sum(r.reserved_qty for r in rows if r.active),
+            "collectedToday": len(collected), "collectedValueToday": sum(o.total_paise for o in collected) / 100,
+        },
+    }
+
+
+def s_get():
+    return get_settings()
+
+
 def build_state(db: Session, biz: Business, now: datetime) -> dict:
     expire_holds(db, biz.id, now)
     db.commit()
@@ -168,4 +212,6 @@ def build_state(db: Session, biz: Business, now: datetime) -> dict:
         "reports": reports(db, biz.id, now),
         "supportEmail": s.support_email,
         "lastNotificationId": notes[0].id if notes else 0,
+        "kind": biz.kind,
+        **(store_state(db, biz, now) if biz.kind == "product" else {}),
     }

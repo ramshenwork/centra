@@ -36,7 +36,7 @@ SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 RESERVED_SLUGS = {
     "api", "static", "uploads", "signup", "signin", "login", "logout", "dashboard", "manage", "terms",
     "privacy", "forgot-password", "admin", "platform-admin", "health", "ready", "booking", "b", "www",
-    "centra", "help", "support", "pricing", "review",
+    "centra", "help", "support", "pricing", "review", "stores", "pickup", "store", "search", "shop",
 }
 
 
@@ -109,8 +109,56 @@ def _break(value) -> tuple[str, str]:
     return "", ""
 
 
+def _validate_store(db: Session, biz: Business, state: dict) -> dict:
+    """Product store path: Owner -> Store details -> Pickup payments -> Plan (Store, monthly) -> Review."""
+    from services.booking import upi
+    from services.store.catalog import store_type
+
+    b = state.get("business") or {}
+    t = store_type(b.get("type", ""))
+    if t is None:
+        raise bad_request("Choose your store type.")
+    name = (b.get("name") or "").strip()
+    if not name:
+        raise bad_request("Enter your store name.")
+    if not (b.get("address") or "").strip():
+        raise bad_request("Enter your street address.")
+    city = (b.get("city") or "").strip()
+    if not city:
+        raise bad_request("Enter your city.")
+    phone = (b.get("phone") or "").strip()
+    if not phone:
+        raise bad_request("Enter the store phone number.")
+    slug = check_slug(db, b.get("slug", ""), biz.id)
+    areas = clean_areas(b.get("areas"))
+    open_, close = _hours(b.get("open", ""), b.get("close", ""), "your store")
+    days = _days(b.get("days"), "your store")
+    pk = state.get("pickup") or {}
+    mode = pk.get("payment", "shop")
+    if mode not in ("shop", "upi"):
+        raise bad_request("Choose how customers pay for pickup orders.")
+    upi_id = upi_name = ""
+    if mode == "upi":
+        upi_id, upi_name = upi.clean_upi_id(pk.get("upiId", "")), upi.clean_upi_name(pk.get("upiName", ""))
+    if state.get("plan") != "Store" or state.get("billing", "monthly") != "monthly":
+        raise bad_request("Choose the Store plan.")
+    return {
+        "kind": "product",
+        "business": {
+            "name": name[:120], "slug": slug, "category": "Product store", "business_type": t["key"],
+            "address": (b.get("address") or "").strip()[:255], "city": city[:80], "phone": phone[:32], "areas": areas,
+            "whatsapp": (b.get("whatsapp") or "").strip()[:32], "working_days": days,
+            "open_time": open_, "close_time": close, "kind": "product", "pickup_payment": mode,
+            "upi_id": upi_id, "upi_name": upi_name,
+        },
+        "services": [], "staff": [], "plan": "Store", "billing": "monthly", "meta": False,
+    }
+
+
 def validate_wizard(db: Session, biz: Business, state: dict) -> dict:
     """Checks everything the wizard collected. Returns a normalised dict."""
+    if state.get("kind") == "product":
+        return _validate_store(db, biz, state)
     b = state.get("business") or {}
     cat = catalog()
     types = {t: c for c in cat["categories"] for t in c["types"]}
@@ -177,6 +225,7 @@ def validate_wizard(db: Session, biz: Business, state: dict) -> dict:
             "address": (b.get("address") or "").strip()[:255], "city": city[:80], "phone": phone[:32], "areas": areas,
             "whatsapp": (b.get("whatsapp") or "").strip()[:32], "working_days": days,
             "open_time": open_, "close_time": close, "show_pricing": show_pricing, "default_interval": interval,
+            "kind": "service",
         },
         "services": services, "staff": staff, "plan": plan, "billing": billing, "meta": meta == "yes",
     }

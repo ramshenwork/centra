@@ -10,7 +10,9 @@ Serves the HTML pages. URL map:
 /manage?token=...   customer's booking management link
 /review?t=...       private after-visit rating link (never linked from any page; not indexed)
 /terms              terms and conditions
-/<slug>             a business's public booking page
+/stores             find an item at nearby stores (cross-store search)
+/pickup?token=...   customer's pickup order link
+/<slug>             a business's public booking page (product stores: the store page)
 """
 from __future__ import annotations
 
@@ -45,7 +47,7 @@ def ready(db: Session = Depends(get_db)):
         db.execute(text("SELECT 1"))
     except Exception:  # noqa: BLE001
         return JSONResponse({"ready": False, "database": False}, status_code=503)
-    missing = [p for p in ("signin.html", "signup.html", "management.html", "booking.html") if not (PAGES / p).exists()]
+    missing = [p for p in ("signin.html", "signup.html", "management.html", "booking.html", "store.html") if not (PAGES / p).exists()]
     if missing:
         return JSONResponse({"ready": False, "missing_pages": missing}, status_code=503)
     return {"ready": True, "database": True}
@@ -76,7 +78,9 @@ def terms_page():
 
     s = get_settings()
     html = (PAGES / "terms.html").read_text(encoding="utf-8")
-    for key, value in (("{{DEPOSIT_PERCENT}}", s.centra_deposit_percent),
+    for key, value in (("{{PICKUP_ACCEPT_MINUTES}}", s.pickup_accept_minutes), ("{{PICKUP_PAY_MINUTES}}", s.pickup_pay_minutes),
+                       ("{{PICKUP_COLLECT_HOURS}}", s.pickup_collect_hours),
+                       ("{{DEPOSIT_PERCENT}}", s.centra_deposit_percent),
                        ("{{LATE_CANCEL_MINUTES}}", s.late_cancel_minutes),
                        ("{{CHECKIN_GRACE_HOURS}}", s.checkin_grace_hours)):
         html = html.replace(key, str(value))
@@ -98,6 +102,18 @@ def manage_page():
     return page("booking.html")
 
 
+@router.get("/stores")
+def stores_page():
+    return page("store.html")
+
+
+@router.get("/pickup")
+def pickup_page():
+    resp = page("store.html")
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
+
+
 @router.get("/review")
 def review_page():
     resp = page("review.html")
@@ -116,4 +132,4 @@ def booking_page(slug: str, db: Session = Depends(get_db)):
     biz = db.scalars(select(Business).where(Business.slug == slug.lower())).first()
     if biz is None or biz.status != "active":
         return page("notfound.html", 404)
-    return page("booking.html")
+    return page("store.html" if biz.kind == "product" else "booking.html")

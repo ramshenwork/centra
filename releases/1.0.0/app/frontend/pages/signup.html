@@ -44,13 +44,14 @@ button.step-indicator:focus-visible{outline:2px solid var(--olive);outline-offse
 <div id="modalRoot"></div><div id="toastRoot"></div>
 <script src="/static/scripts/api.js"></script>
 <script>
-const stepNames=["Owner","Business","Services","Staff","Plan","Review"];
+const SVC_STEPS=["Owner","Business","Services","Staff","Plan","Review"],STORE_STEPS=["Owner","Store","Payments","","Plan","Review"];let stepNames=SVC_STEPS;let STORE_TYPES=[];
+const isStore=()=>state.kind==="product";
 let categories=[];let catalogLoaded=false;let PRICING=null;
 function categoryOf(type){return categories.find(c=>c.types.includes(type))||{groups:[],openGroups:{}}}
 function serviceCatalogFor(type){return categoryOf(type).groups.flatMap(g=>g.services)}
 const serviceCatalog=new Proxy({},{get:(_,type)=>serviceCatalogFor(type)});
 const state={
- step:0,verified:false,owner:{name:"",email:"",phone:"",password:"",confirm:"",terms:false},
+ step:0,kind:"",pickup:{payment:"shop",upiId:"",upiName:""},verified:false,owner:{name:"",email:"",phone:"",password:"",confirm:"",terms:false},
  business:{category:"Automotive",type:"Car Detailing",name:"",slug:"",address:"",city:"",phone:"",whatsapp:"",areas:["","",""],days:["Mon","Tue","Wed","Thu","Fri","Sat"],open:"09:00",close:"19:00",logoName:""},
  services:{selected:[],open:{},showAll:false,showPricing:true,prices:{},custom:[],interval:"30",customInterval:""},
  staff:[],plan:"Base",billing:"monthly",metaVerified:"",paymentReady:false,logoUrl:""
@@ -68,13 +69,13 @@ async function phoneConfirm(){const st=$("#phoneStatus"),code=($("#phoneCode")||
 const $=s=>document.querySelector(s);
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function toast(msg){$("#toastRoot").innerHTML=`<div class="toast" role="status">${esc(msg)}</div>`;setTimeout(()=>$("#toastRoot").innerHTML="",2800)}
-function renderProgress(){const num=typeof state.step==="number";$("#progress").innerHTML=stepNames.map((n,i)=>{const bad=ui.showIssues&&i>=1&&i<=4&&stepIssues(i).length>0,cls=i===state.step?"active":bad?"bad":(num&&i<state.step)?"done":"",reach=state.verified&&num&&i>=1;
- return `<button type="button" class="step-indicator ${cls}" ${reach?`data-action="goStep" data-value="${i}"`:"disabled"} ${i===state.step?'aria-current="step"':""} ${i===0&&state.verified?'title="Your account is already created"':""}><div class="step-dot">${bad?"!":cls==="done"?"✓":i+1}</div>${n}</button>`}).join("")}
+function renderProgress(){const num=typeof state.step==="number";$("#progress").innerHTML=stepNames.map((n,i)=>{if(!n)return"";const disp=stepNames.slice(0,i+1).filter(Boolean).length;const bad=ui.showIssues&&i>=1&&i<=4&&stepIssues(i).length>0,cls=i===state.step?"active":bad?"bad":(num&&i<state.step)?"done":"",reach=state.verified&&num&&i>=1;
+ return `<button type="button" class="step-indicator ${cls}" ${reach?`data-action="goStep" data-value="${i}"`:"disabled"} ${i===state.step?'aria-current="step"':""} ${i===0&&state.verified?'title="Your account is already created"':""}><div class="step-dot">${bad?"!":cls==="done"?"✓":disp}</div>${n}</button>`}).join("")}
 function field(label,key,placeholder,type="text",value,extra=""){return `<div class="field ${extra}"><label for="${key}">${label}</label><input id="${key}" name="${key}" type="${type}" placeholder="${placeholder}" value="${esc(value??"")}" data-bind="${key}"></div>`}
 function selectField(label,key,options,value,extra=""){return `<div class="field ${extra}"><label for="${key}">${label}</label><select id="${key}" data-bind="${key}">${options.map(o=>`<option value="${esc(o.value)}" ${o.value===value?"selected":""}>${esc(o.label)}</option>`).join("")}</select></div>`}
 function footerButtons(back=true,next="Continue"){const lockBack=state.step===1&&state.verified,ret=ui.returnTo===5&&state.step>=1&&state.step<=4;
  return `<div class="actions">${back&&!lockBack?'<button class="btn secondary" data-action="back">Back</button>':""}${ret?'<button class="btn primary grow" data-action="toReview">Save and return to review</button>':`<button class="btn primary grow" data-action="next">${next} →</button>`}</div>`}
-function renderOwner(){return `<div class="step-meta">STEP 1 OF 6</div><h2>Owner account</h2><p class="subhead">First, let’s create the account you’ll use to manage CENTRA.</p>
+function renderOwner(){if(!state.kind)return renderKind();return `<div class="step-meta">STEP 1 OF ${isStore()?5:6}</div><h2>Owner account</h2><p class="subhead">First, let’s create the account you’ll use to manage CENTRA. <span class="hint">Setting up: <b>${isStore()?"a product store":"a service business"}</b> · <a class="inline-link" href="#" data-action="changeKind">change</a></span></p>
 <div class="grid">${field("Full name","owner.name","e.g. Ananya Rao","text",state.owner.name)}${field("Email address","owner.email","you@business.com","email",state.owner.email)}${field("Phone number (optional)","owner.phone","+91 98765 43210","tel",state.owner.phone)}
 <div class="field"><label for="owner.password">Password</label><div class="password-wrap"><input id="owner.password" type="password" data-bind="owner.password" placeholder="Create a strong password" value="${esc(state.owner.password)}"><button class="toggle" data-action="togglePassword" data-target="owner.password">Show</button></div></div>
 <div class="field full"><label for="owner.confirm">Confirm password</label><div class="password-wrap"><input id="owner.confirm" type="password" data-bind="owner.confirm" placeholder="Enter password again" value="${esc(state.owner.confirm)}"><button class="toggle" data-action="togglePassword" data-target="owner.confirm">Show</button></div><small>At least 8 characters, with letters, numbers and one special character.</small></div></div>
@@ -104,7 +105,22 @@ return `<div class="plan-card ${selected?"selected":""}" data-action="choosePlan
 function renderReview(){let s=state.services,all=[...serviceCatalogFor(state.business.type),...s.custom],selected=s.showAll?all:s.selected;const p=planPrice(state.plan,state.billing);
 return `<div class="step-meta">STEP 6 OF 6</div><h2>Review & pay</h2><p class="subhead">Take a final look. You can edit any section before continuing to payment.</p>${reviewSection("Owner account",`<strong>${esc(state.owner.name)}</strong><br>${esc(state.owner.email)}${state.owner.phone?"<br>"+esc(state.owner.phone):""}`,null)}${reviewSection("Business details",`${esc(state.business.name)}<br>${esc(state.business.type)} · ${esc(state.business.city)}<br>Areas: ${esc((state.business.areas||[]).filter(a=>a&&a.trim()).join(", ")||"—")}<br>${esc(location.host)}/${esc(state.business.slug||"your-business")}<br>${esc(state.business.days.join(", "))} · ${esc(state.business.open)}–${esc(state.business.close)}`,1)}${reviewSection("Services",`${selected.length} services · ${s.showPricing?"Pricing shown":"Pricing hidden"}<br>Slot interval: ${s.interval==="custom"?esc(s.customInterval)+" minutes":esc(s.interval)+" minutes"}<br>${selected.map(esc).join(", ")}`,2)}${reviewSection("Staff",state.staff.length?`${state.staff.length} staff member(s): ${state.staff.map(x=>esc(x.name||"Unnamed")).join(", ")}`:"No staff added · business-wide availability",3)}${reviewSection("Plan",`${state.plan} · ${state.billing==="monthly"?"Monthly":"6-month pack"}${p.free_months?" · +1 month free":""}<br>${state.plan==="Top"?"WhatsApp setup is done with you after payment":"Online booking and business management"}`,4)}<div class="review-section"><div class="total"><span>Due today</span><strong>₹${Number(p.amount).toLocaleString("en-IN")}</strong></div><p class="hint">Your booking page goes live as soon as the payment is confirmed.</p></div><label class="checkline"><input type="checkbox" data-bind="paymentReady" ${state.paymentReady?"checked":""}><span>I confirm these details are correct and agree to proceed to secure payment.</span></label><div id="stepError" class="status error"></div><div class="actions"><button class="btn secondary" data-action="back">Back</button><button class="btn primary grow" data-action="pay" id="payBtn">Continue to payment →</button></div>`}
 function reviewSection(title,body,step){return `<div class="review-section${step!==null&&(ui.invalid||[]).some(x=>x.step===step)?" bad":""}"><div class="review-head"><h3>${title}</h3>${step===null?"":`<button class="text-button" data-action="editStep" data-value="${step}">Edit</button>`}</div><p>${body}</p></div>`}
-function render(){renderProgress();let html=state.step===0?renderOwner():state.step===1?renderBusiness():state.step===2?renderServices():state.step===3?renderStaff():state.step===4?renderPlan():renderReview();$("#mainCard").innerHTML=html;$("#backToStart").style.visibility=(state.step===0||(state.step===1&&state.verified))?"hidden":"visible";if(state.step===1){const type=$("#business\\.type");if(type)type.value=state.business.type;}refreshInvalid();markInvalid()}
+function setKind(k){if(k===state.kind)return;state.kind=k;const b=state.business;
+ if(k==="product"){state.plan="Store";state.billing="monthly";state.metaVerified="";b.type="";b.category=""}
+ else{state.plan="Base";if(categories.length){b.category=categories[0].name;b.type=categories[0].types[0]}state.services.selected=[];state.services.custom=[]}}
+function renderKind(){return `<div class="step-meta">GET STARTED</div><h2>What do you run?</h2><p class="subhead">CENTRA works for both. Pick one to set up the right tools.</p>
+<div class="plan-grid"><div class="plan-card" data-action="kind" data-value="service" role="button" tabindex="0"><div class="plan-head"><span class="pill">APPOINTMENTS</span></div><h3>Service business</h3><p class="hint">Salons, clinics, studios, car care. Customers book a time with you.</p><ul><li>Online booking page</li><li>Staff and schedules</li><li>Deposits and reminders</li></ul></div>
+<div class="plan-card" data-action="kind" data-value="product" role="button" tabindex="0"><div class="plan-head"><span class="pill">PICKUP ORDERS</span></div><h3>Product store</h3><p class="hint">Kirana, medical, stationery, bakery. Customers order and pick up.</p><ul><li>Products with exact stock</li><li>Pickup orders you accept</li><li>Phone barcode scanning</li></ul></div></div>
+<p class="center hint" style="margin-top:17px">Already have an account? <a class="inline-link" href="#" data-action="signin">Sign in</a></p>`}
+function storeHeader(){return `<p class="hint" style="margin-top:-6px">Setting up a product store${state.verified?` · <a class="inline-link" href="#" data-action="changeKind">switch to a service business</a>`:""}</p>`}
+function renderStore(){const b=state.business;return `<div class="step-meta">STEP 2 OF 5</div><h2>Tell us about your store</h2><p class="subhead">This shapes your store page, where customers order for pickup.</p>${storeHeader()}<div class="section-title">Store type</div><div class="category-grid">${STORE_TYPES.map(t=>`<button class="category ${b.type===t.key?"selected":""}" data-action="storeType" data-value="${esc(t.key)}"><span>${t.icon}</span>${esc(t.name)}</button>`).join("")}</div><div class="grid" style="margin-top:17px">${field("Store name","business.name","e.g. Sri Balaji Kirana","text",b.name,"full")}${field("Store link name","business.slug","sri-balaji-kirana","text",b.slug)}<div class="field"><label>Store page address</label><div class="inputlike" id="slugPreview">${esc(location.host)}/${esc(b.slug||"your-store")}</div><small id="slugStatus">We check that this link is free.</small></div>${field("Street address (required)","business.address","Shop number, street, landmark","text",b.address,"full")}${field("City","business.city","e.g. Hyderabad","text",b.city)}${areaFields(b)}${field("Store phone","business.phone","+91 phone number","tel",b.phone)}${phoneWidget()}</div><div class="section-title">Open days</div><div class="days">${["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map(d=>`<button class="day ${b.days.includes(d)?"on":""}" data-action="businessDay" data-value="${d}">${d}</button>`).join("")}</div><div class="grid" style="margin-top:15px">${selectField("Opening time","business.open",timeOptions(),b.open)}${selectField("Closing time","business.close",timeOptions(),b.close)}</div><div class="field"><label for="logo">Store logo (optional PNG)</label><input id="logo" type="file" accept="image/png"><small>PNG only, under 1 MB. A square image works best.</small>${state.logoUrl?`<div style="margin-top:8px"><img src="${esc(state.logoUrl)}" alt="Your logo" style="width:56px;height:56px;object-fit:contain;border-radius:10px;border:1px solid var(--line);background:#fff"></div>`:""}</div><div id="stepError" class="status error"></div>${footerButtons()}`}
+function renderPickup(){const k=state.pickup,opt=(v,t,d,dis)=>`<div class="plan-card ${k.payment===v?"selected":""}" ${dis?'style="opacity:.55;cursor:not-allowed"':`data-action="pickupPay" data-value="${v}"`}><div class="plan-head"><h3 style="margin:0">${t}</h3><input type="radio" name="pp" ${k.payment===v?"checked":""} ${dis?"disabled":""} aria-label="${t}"></div><p class="hint">${d}</p></div>`;
+return `<div class="step-meta">STEP 3 OF 5</div><h2>How do pickup customers pay?</h2><p class="subhead">Customers pay the full bill. You accept every order first, from your real stock. You can change this later.</p><div class="plan-grid" style="grid-template-columns:1fr">${opt("shop","Pay at the store","The customer pays you at the counter when they collect.")}${opt("upi","UPI straight to you","After you accept, the customer pays your UPI ID and taps “I've paid”. You check your UPI app and confirm. CENTRA never touches this money.")}${opt("centra","Online via CENTRA","Not available yet.",true)}</div>${k.payment==="upi"?`<div class="grid" style="margin-top:12px">${field("Your UPI ID","pickup.upiId","name@okaxis","text",k.upiId)}${field("Name on the UPI account","pickup.upiName","As shown in your UPI app","text",k.upiName)}</div>`:""}<div id="stepError" class="status error"></div>${footerButtons()}`}
+function storePriceText(){const p=planPrice("Store","monthly");return p.amount==null||!p.amount?"Price to be announced":`₹${Number(p.amount).toLocaleString("en-IN")} / month`}
+function renderStorePlan(){return `<div class="step-meta">STEP 4 OF 5</div><h2>Your plan</h2><p class="subhead">One simple monthly plan for stores.</p><div class="plan-grid" style="grid-template-columns:1fr"><div class="plan-card selected"><div class="plan-head"><span class="pill">STORE</span><input type="radio" checked aria-label="Store plan"></div><h3>Store</h3><div class="price">${esc(storePriceText())}</div><ul><li>Store page with your products and prices</li><li>Pickup orders with exact stock and reservations</li><li>Scan barcodes with your phone, or upload a sheet</li><li>Pickup QR hand-over</li></ul></div></div>${planPrice("Store","monthly").amount?"":`<div class="notice">The Store plan price hasn't been announced yet, so payment can't be completed right now. Your details are saved.</div>`}<div id="stepError" class="status error"></div>${footerButtons()}`}
+function renderStoreReview(){const b=state.business,t=STORE_TYPES.find(x=>x.key===b.type)||{},k=state.pickup,p=planPrice("Store","monthly");
+return `<div class="step-meta">STEP 5 OF 5</div><h2>Review & pay</h2><p class="subhead">Take a final look. You can edit any section before continuing to payment.</p>${reviewSection("Owner account",`<strong>${esc(state.owner.name)}</strong><br>${esc(state.owner.email)}${state.owner.phone?"<br>"+esc(state.owner.phone):""}`,null)}${reviewSection("Store details",`${esc(b.name)}<br>${esc(t.name||"")} · ${esc(b.city)}<br>Areas: ${esc((b.areas||[]).filter(a=>a&&a.trim()).join(", ")||"—")}<br>${esc(location.host)}/${esc(b.slug||"your-store")}<br>${esc(b.days.join(", "))} · ${esc(b.open)}–${esc(b.close)}`,1)}${reviewSection("Payments",k.payment==="upi"?`UPI straight to you · ${esc(k.upiId)} (${esc(k.upiName)})`:"Pay at the store",2)}${reviewSection("Plan",`Store · Monthly`,4)}<div class="review-section"><div class="total"><span>Due today</span><strong>${p.amount?"₹"+Number(p.amount).toLocaleString("en-IN"):"Not set yet"}</strong></div><p class="hint">Your store page goes live as soon as the payment is confirmed. Add products from your dashboard.</p></div><label class="checkline"><input type="checkbox" data-bind="paymentReady" ${state.paymentReady?"checked":""}><span>I confirm these details are correct and agree to proceed to secure payment.</span></label><div id="stepError" class="status error"></div><div class="actions"><button class="btn secondary" data-action="back">Back</button><button class="btn primary grow" data-action="pay" id="payBtn">Continue to payment →</button></div>`}
+function render(){stepNames=isStore()?STORE_STEPS:SVC_STEPS;if(isStore()&&state.step===3)state.step=4;renderProgress();const st=isStore();let html=state.step===0?renderOwner():state.step===1?(st?renderStore():renderBusiness()):state.step===2?(st?renderPickup():renderServices()):state.step===3?renderStaff():state.step===4?(st?renderStorePlan():renderPlan()):(st?renderStoreReview():renderReview());$("#mainCard").innerHTML=html;$("#backToStart").style.visibility=(state.step===0||(state.step===1&&state.verified))?"hidden":"visible";if(state.step===1&&!isStore()){const type=$("#business\\.type");if(type)type.value=state.business.type;}refreshInvalid();markInvalid()}
 function getPath(path){return path.split(".").reduce((o,k)=>o?.[k],state)}
 function setPath(path,val){let parts=path.split("."),o=state;for(let i=0;i<parts.length-1;i++)o=o[parts[i]];o[parts.at(-1)]=val}
 function ownerIssues(){const o=state.owner,out=[],add=(key,msg)=>out.push({step:0,key,msg});
@@ -118,7 +134,8 @@ function ownerIssues(){const o=state.owner,out=[],add=(key,msg)=>out.push({step:
 function stepIssues(step){const out=[],add=(key,msg)=>out.push({step,key,msg});
  if(step===0)return state.verified?[]:ownerIssues();
  if(step===1){const b=state.business;
-  if(!b.name.trim())add("business.name","Enter your business name.");
+  if(isStore()&&!STORE_TYPES.some(t=>t.key===b.type))add("@storetype","Choose your store type.");
+  if(!b.name.trim())add("business.name",isStore()?"Enter your store name.":"Enter your business name.");
   if(!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(b.slug))add("business.slug","Use a URL slug with lowercase letters, numbers and hyphens.");
   else if(state.slugTaken)add("business.slug","That booking link is already taken. Please choose another.");
   if(!(b.address||"").trim())add("business.address","Enter your street address.");
@@ -128,6 +145,8 @@ function stepIssues(step){const out=[],add=(key,msg)=>out.push({step,key,msg});
   else if(phoneCheck.required&&!phoneVerified())add("business.phone","Verify the business phone on WhatsApp (Send code, then Verify).");
   if(!(b.days||[]).length)add("@days","Choose at least one working day.");
   if(b.open>=b.close)add("business.close","Closing time must be later than opening time.")}
+ if(step===2&&isStore()){const k=state.pickup;if(k.payment==="upi"){if(!/^[a-zA-Z0-9._-]{2,256}@[a-zA-Z]{2,64}$/.test((k.upiId||"").trim()))add("pickup.upiId","Enter your UPI ID, e.g. name@okaxis.");if(!(k.upiName||"").trim())add("pickup.upiName","Enter the name your UPI ID is registered to.")}return out}
+ if(step===3&&isStore())return out;
  if(step===2){const all=[...(serviceCatalog[state.business.type]||[]),...state.services.custom],chosen=state.services.showAll?all:state.services.selected;
   if(!chosen.length)add("@services","Select at least one service.");
   if(state.services.interval==="custom"&&(+state.services.customInterval<5||!state.services.customInterval))add("services.customInterval","Enter a custom slot interval of at least 5 minutes.")}
@@ -135,13 +154,14 @@ function stepIssues(step){const out=[],add=(key,msg)=>out.push({step,key,msg});
   if(!(st.name||"").trim())add(`staff.${i}.name`,`Staff member ${i+1}: enter a name, or remove them.`);
   if(!(st.days||[]).length)add(`@staffdays:${i}`,`Staff member ${i+1}: choose at least one working day.`);
   if(st.start&&st.end&&st.start>=st.end)add(`staff.${i}.end`,`Staff member ${i+1}: the end time must be later than the start time.`)});
+ if(step===4&&isStore())return out;
  if(step===4&&state.plan==="Top"&&!state.metaVerified)add("@meta","Please tell us whether your business is Meta-verified.");
  return out}
 function validOwner(){const i=ownerIssues();return i.length?i[0].msg:""}
 function validateStep(){const i=stepIssues(state.step);return i.length?i[0].msg:""}
 function allIssues(){return[1,2,3,4].flatMap(stepIssues).concat(state.paymentReady?[]:[{step:5,key:"paymentReady",msg:"Please confirm your details before continuing."}])}
 function refreshInvalid(){ui.invalid=ui.showIssues?allIssues():(ui.flagStep===state.step?stepIssues(state.step):[])}
-function issueTarget(k){if(k==="@days")return document.querySelector('[data-action="businessDay"]')?.parentElement;
+function issueTarget(k){if(k==="@storetype")return document.querySelector(".category-grid");if(k==="@days")return document.querySelector('[data-action="businessDay"]')?.parentElement;
  if(k==="@services"||k==="@meta")return document.querySelector("#mainCard .subhead");
  if(k.startsWith("@staffdays:"))return document.querySelector(`[data-action="staffDay"][data-index="${k.split(":")[1]}"]`)?.parentElement;
  const i=document.querySelector(`[data-bind="${k}"]`);return i?(i.closest(".field")||i.closest(".checkline")||i.parentElement):null}
@@ -151,7 +171,7 @@ function liveIssues(){if(ui.showIssues||ui.flagStep===state.step){refreshInvalid
 function next(){let err=validateStep();let box=$("#stepError");if(err){ui.flagStep=state.step;refreshInvalid();markInvalid();if(box)box.textContent=err;else toast(err);return}
 if(state.step===0&&!state.verified){sendOtp();return}
 if(state.step===1&&state.slugTaken){if(box)box.textContent="That booking link is already taken. Please choose another.";return}
-if(state.step<5){state.step++;render();saveDraft();window.scrollTo({top:0,behavior:"smooth"})}}
+if(state.step<5){state.step++;if(isStore()&&state.step===3)state.step=4;render();saveDraft();window.scrollTo({top:0,behavior:"smooth"})}}
 let saveTimer=null;
 function draftState(){const {owner,verified,paymentReady,step,...rest}=state;return JSON.parse(JSON.stringify(rest))}
 function saveDraft(){if(!state.verified)return;clearTimeout(saveTimer);saveTimer=setTimeout(async()=>{
@@ -184,8 +204,8 @@ async function pay(){const iss=allIssues();
  try{const r=await Centra.post("/api/signup/checkout",{state:draftState()});
   btn.textContent="Waiting for payment…";
   await Centra.pay(r.order,{name:state.owner.name,email:state.owner.email,contact:state.owner.phone||state.business.phone});
-  $("#mainCard").innerHTML=`<div class="center"><div class="eyebrow">Payment confirmed</div><h2 style="margin-top:12px">Your booking page is live</h2><p class="subhead">Taking you to your dashboard…</p></div>`;
-  $("#progress").innerHTML=stepNames.map((n,i)=>`<div class="step-indicator done"><div class="step-dot">✓</div>${n}</div>`).join("");
+  $("#mainCard").innerHTML=`<div class="center"><div class="eyebrow">Payment confirmed</div><h2 style="margin-top:12px">${isStore()?"Your store page is live":"Your booking page is live"}</h2><p class="subhead">Taking you to your dashboard…</p></div>`;
+  $("#progress").innerHTML=stepNames.filter(Boolean).map((n,i)=>`<div class="step-indicator done"><div class="step-dot">✓</div>${n}</div>`).join("");
   setTimeout(()=>location.href="/dashboard",1200);return}
  catch(e){if(e.code==="top_requires_meta"){state.plan="Base";state.metaVerified="";state.step=4;render();saveDraft();toast(e.message);return}
   if(e.code==="slug_taken"){state.step=1;render();setTimeout(()=>{const b=$("#stepError");if(b)b.textContent=e.message},0);return}
@@ -193,7 +213,11 @@ async function pay(){const iss=allIssues();
  btn.disabled=false;btn.textContent="Continue to payment →"}
 function handleAction(el){let a=el.dataset.action,v=el.dataset.value;switch(a){
 case"next":next();break;
-case"back":if(state.step>1||(state.step===1&&!state.verified)){state.step--;render();saveDraft()}break;
+case"back":if(state.step>1||(state.step===1&&!state.verified)){state.step--;if(isStore()&&state.step===3)state.step=2;render();saveDraft()}break;
+case"kind":setKind(v);render();break;
+case"changeKind":if(state.verified&&state.step>=1){setKind(isStore()?"service":"product");render();saveDraft()}else{state.kind="";state.step=0;render()}break;
+case"storeType":state.business.type=v;render();saveDraft();break;
+case"pickupPay":state.pickup.payment=v;render();saveDraft();break;
 case"sendOtp":sendOtp();break;
 case"phoneSend":phoneSend();break;
 case"phoneVerify":phoneConfirm();break;
@@ -217,7 +241,7 @@ case"staffDay":{let st=state.staff[+el.dataset.index];st.days=st.days.includes(v
 case"billing":state.billing=v;render();saveDraft();break;
 case"choosePlan":state.plan=v;if(v==="Base")state.metaVerified="";render();saveDraft();break;
 case"editStep":ui.returnTo=5;state.step=+v;render();window.scrollTo({top:0,behavior:"smooth"});break;
-case"goStep":{const t=+v;if(!state.verified||typeof state.step!=="number"||t<1||t>5||t===state.step)break;if(state.step===5)ui.returnTo=5;if(t===5)ui.returnTo=null;state.step=t;render();saveDraft();window.scrollTo({top:0,behavior:"smooth"});break}
+case"goStep":{const t=+v;if(isStore()&&t===3)break;if(!state.verified||typeof state.step!=="number"||t<1||t>5||t===state.step)break;if(state.step===5)ui.returnTo=5;if(t===5)ui.returnTo=null;state.step=t;render();saveDraft();window.scrollTo({top:0,behavior:"smooth"});break}
 case"toReview":{const iss=stepIssues(state.step);if(iss.length){ui.flagStep=state.step;refreshInvalid();markInvalid();const box=$("#stepError");if(box)box.textContent=iss[0].msg;else toast(iss[0].msg);break}ui.returnTo=null;state.step=5;render();saveDraft();window.scrollTo({top:0,behavior:"smooth"});break}
 case"pay":pay();break;
 }}
@@ -242,7 +266,7 @@ document.addEventListener("change",async e=>{let el=e.target;
 $("#backToStart").addEventListener("click",()=>{if(state.step==="otp")state.step=0;else if(state.step>1||(state.step===1&&!state.verified))state.step--;else{location.href="/";return}render()});
 (async function init(){
  $("#savedLabel").textContent="";
- try{const [cat,pr]=await Promise.all([Centra.get("/api/signup/catalog"),Centra.get("/api/signup/pricing")]);categories=cat.categories;PRICING=pr;catalogLoaded=true;
+ try{const [cat,pr]=await Promise.all([Centra.get("/api/signup/catalog"),Centra.get("/api/signup/pricing")]);categories=cat.categories;STORE_TYPES=cat.store_types||[];PRICING=pr;catalogLoaded=true;
   if(!categories.some(c=>c.name===state.business.category)){state.business.category=categories[0].name;state.business.type=categories[0].types[0]}}
  catch(e){$("#mainCard").innerHTML=`<div class="status error">${esc(e.message)}</div>`;return}
  try{const ss=await Centra.get("/api/auth/session");if(!ss.signed_in)throw 0;const d=await Centra.get("/api/signup/draft");
@@ -250,8 +274,9 @@ $("#backToStart").addEventListener("click",()=>{if(state.step==="otp")state.step
   state.verified=true;state.owner={...state.owner,...d.owner,password:"",confirm:"",terms:true};state.logoUrl=d.logo_url||"";
   if(d.phone){phoneCheck.required=!!d.phone.required;phoneCheck.verified=!!d.phone.verified;phoneCheck.number=d.phone.number||""}
   if(d.draft&&d.draft.state){const ds=d.draft.state;Object.assign(state.business,ds.business||{});Object.assign(state.services,ds.services||{});
-   state.staff=ds.staff||[];state.plan=ds.plan||"Base";state.billing=ds.billing||"monthly";state.metaVerified=ds.metaVerified||"";state.step=Math.min(Math.max(d.draft.step||1,1),5)}
+   state.kind=ds.kind||"service";Object.assign(state.pickup,ds.pickup||{});state.staff=ds.staff||[];state.plan=ds.plan||"Base";state.billing=ds.billing||"monthly";state.metaVerified=ds.metaVerified||"";state.step=Math.min(Math.max(d.draft.step||1,1),5)}
   else state.step=1;
+  if(!state.kind)state.kind="service";if(isStore()){state.plan="Store";state.billing="monthly"}
   $("#savedLabel").textContent="Saved";
  }catch(e){/* not signed in yet: start at step 1 (owner account) */}
  render();if(state.step===1)checkSlug();

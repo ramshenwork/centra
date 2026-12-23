@@ -18,8 +18,9 @@ from app_platform.config import load_json_config
 from app_platform.errors import bad_request
 from dbhandlers.models import Subscription
 
-PLANS = ("Base", "Top")
+PLANS = ("Base", "Top", "Store")     # Store = product stores, monthly only
 BILLINGS = ("monthly", "pack")
+SERVICE_PLANS = ("Base", "Top")
 
 
 @dataclass
@@ -47,7 +48,12 @@ def quote(db: Session, owner_user_id: int, plan: str, billing: str) -> Quote:
     if plan not in PLANS or billing not in BILLINGS:
         raise bad_request("Choose a valid plan and billing option.")
     cfg = config()
-    entry = cfg["plans"][plan][billing]
+    entry = cfg["plans"].get(plan, {}).get(billing)
+    if entry is None:
+        raise bad_request("Choose a valid plan and billing option.")
+    if entry.get("amount") is None:
+        raise bad_request("The Store plan price hasn't been set yet, so store sign-ups can't be paid for right now. "
+                          "Please contact CENTRA support.", code="plan_price_unset")
     free = 0
     if plan == "Top" and is_first_time_top(db, owner_user_id):
         free = int(cfg.get("first_time_top_free_months", {}).get(billing, 0))
@@ -62,7 +68,9 @@ def public_table(first_time_top: bool = True) -> dict:
     for plan in PLANS:
         out["plans"][plan] = {}
         for billing in BILLINGS:
-            e = cfg["plans"][plan][billing]
+            e = cfg["plans"].get(plan, {}).get(billing)
+            if e is None:
+                continue
             free = int(cfg.get("first_time_top_free_months", {}).get(billing, 0)) if (plan == "Top" and first_time_top) else 0
             out["plans"][plan][billing] = {"amount": e["amount"], "months": e["months"], "free_months": free}
     return out

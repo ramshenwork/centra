@@ -14,6 +14,9 @@ Jobs, in order:
   feedback_digest  the daily CENTRA feedback email to SUPPORT_EMAIL
   deposit_settlement  CENTRA deposits: retry parked Razorpay steps; keep deposits with no check-in
 
+Every tick (5 minutes) it also closes pickup orders whose timers ran out (run_pickup_timers); the store
+pages do the same whenever they are opened, so a timer is never more than a few minutes late.
+
 Every run logs job.started / job.finished / job.failed with its counts.
 Switch it off with SCHEDULER_ENABLED=false (tests do, and call run_due_jobs).
 """
@@ -95,6 +98,17 @@ def run_due_jobs(now: datetime | None = None) -> dict:
     return out
 
 
+def run_pickup_timers(now: datetime | None = None) -> int:
+    """Every tick (not daily): close pickup orders whose accept / pay / collect timer ran out."""
+    from services.store import pickup
+
+    with session_factory()() as db:
+        n = pickup.sweep(db, now or utcnow())
+    if n:
+        log.info("pickup timers closed %s order(s)", n, extra={"event": "job.pickup_timers", "closed": n})
+    return n
+
+
 async def loop() -> None:
     """Started by the app at startup (wiring/app_runtime.py) when SCHEDULER_ENABLED is on."""
     log.info("daily jobs scheduler on (runs after %02d:00 India time)", RUN_AFTER_HOUR,
@@ -104,4 +118,8 @@ async def loop() -> None:
             await asyncio.to_thread(run_due_jobs)
         except Exception:  # noqa: BLE001 - e.g. database briefly unreachable; try again next tick
             log.error("scheduler tick failed", exc_info=True, extra={"event": "jobs.tick_failed"})
+        try:
+            await asyncio.to_thread(run_pickup_timers)
+        except Exception:  # noqa: BLE001
+            log.error("pickup timers tick failed", exc_info=True, extra={"event": "jobs.pickup_timers_failed"})
         await asyncio.sleep(CHECK_EVERY_SECONDS)

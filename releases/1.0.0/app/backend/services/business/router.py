@@ -617,6 +617,10 @@ async def events(request: Request, after: int = 0, db: Session = Depends(get_db)
 def renew(body: RenewIn, ctx: Ctx = Depends(owner_ctx)):
     plan = body.plan or ctx.business.plan
     billing = body.billing or ctx.business.billing
+    if ctx.business.kind == "product":
+        plan, billing = "Store", "monthly"           # stores have one monthly plan
+    elif plan not in pricing.SERVICE_PLANS:
+        raise bad_request("Choose a valid plan.")
     if plan == "Top" and not ctx.business.meta_verified:
         raise bad_request("Top is only available for Meta-verified businesses.")
     q = pricing.quote(ctx.db, ctx.user.id, plan, billing)

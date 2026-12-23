@@ -47,7 +47,7 @@ router = APIRouter(tags=["public"])
 
 def _active_business(db: Session, slug: str) -> Business:
     biz = db.scalars(select(Business).where(Business.slug == slug.lower())).first()
-    if biz is None or biz.status != "active":
+    if biz is None or biz.status != "active" or biz.kind != "service":   # product stores use services/store
         raise not_found("This booking page isn't available.")
     return biz
 

@@ -88,7 +88,7 @@ Only use information returned by these tools; if something is not listed, say yo
 
 def _visible_query(now):
     return select(Business).where(
-        Business.status == "active", Business.slug.is_not(None),
+        Business.status == "active", Business.slug.is_not(None), Business.kind == "service",
         Business.plan_active_until.is_not(None), Business.plan_active_until > now,
     )
 

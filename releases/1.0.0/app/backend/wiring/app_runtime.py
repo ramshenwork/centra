@@ -37,6 +37,13 @@ def create_app(database_url: str | None = None) -> FastAPI:
     s = get_settings()
     init_engine(database_url)
     added = create_all()
+    from dbhandlers.database import session_factory
+    from services.store.catalog import seed_starter
+
+    with session_factory()() as _db:
+        seeded = seed_starter(_db)
+    if seeded:
+        log.info("product list: %s starter items added", seeded, extra={"event": "catalog.seeded", "count": seeded})
     if added:
         log.info("database updated: %s", ", ".join(added))
 
@@ -109,9 +116,11 @@ def create_app(database_url: str | None = None) -> FastAPI:
     from services.payments.router import router as payments_router
     from services.reviews.router import router as reviews_router
     from services.signup.router import router as signup_router
+    from services.store.router import dash as store_dash_router, public as store_public_router
     from wiring.pages import router as pages_router
 
-    for r in (auth_router, signup_router, dashboard_router, public_router, payments_router, reviews_router):
+    for r in (auth_router, signup_router, store_dash_router, dashboard_router, public_router, store_public_router,
+              payments_router, reviews_router):
         app.include_router(r)
 
     app.mount("/static", StaticFiles(directory=FRONTEND_DIR / "static"), name="static")

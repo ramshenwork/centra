@@ -96,6 +96,9 @@ ADDED_COLUMNS = [
     ("payments", "transfer_id", {"postgresql": "VARCHAR(64) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(64) NOT NULL DEFAULT ''"}),
     ("payments", "fee_paise", {"postgresql": "INTEGER NOT NULL DEFAULT 0", "sqlite": "INTEGER NOT NULL DEFAULT 0"}),
     ("payments", "settlement", {"postgresql": "VARCHAR(20) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(20) NOT NULL DEFAULT ''"}),
+    ("businesses", "kind", {"postgresql": "VARCHAR(10) NOT NULL DEFAULT 'service'", "sqlite": "VARCHAR(10) NOT NULL DEFAULT 'service'"}),
+    ("businesses", "pickup_payment", {"postgresql": "VARCHAR(10) NOT NULL DEFAULT 'shop'", "sqlite": "VARCHAR(10) NOT NULL DEFAULT 'shop'"}),
+    ("payments", "pickup_order_id", {"postgresql": "INTEGER NULL REFERENCES pickup_orders(id) ON DELETE SET NULL", "sqlite": "INTEGER NULL"}),
 ]
 
 

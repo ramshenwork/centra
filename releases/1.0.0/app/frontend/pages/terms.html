@@ -33,6 +33,14 @@
       <li><strong>Offers.</strong> A quiet-hour offer applies to the whole bill when the appointment starts inside the offer's time window, and is fixed on the booking when it is made.</li>
       <li>Online payments are processed by Razorpay.</li>
     </ul>
+    <h2>Pickup orders at stores</h2>
+    <ul>
+      <li>Stores list their own products, prices and stock. CENTRA provides the ordering software only and does not sell, stock or check the goods.</li>
+      <li>A store has {{PICKUP_ACCEPT_MINUTES}} minutes to accept an order. It may lower a quantity to match its shelf; the customer pays only for what is accepted. Orders not accepted in time close automatically and nothing is charged.</li>
+      <li>Pickup orders are the full bill. Depending on the store: pay at the store when collecting, or pay the store's UPI ID within {{PICKUP_PAY_MINUTES}} minutes of acceptance (the store confirms it received the money; CENTRA cannot see or move UPI payments).</li>
+      <li>Collect within {{PICKUP_COLLECT_HOURS}} hours of acceptance by showing the pickup QR or code from your order page. Anyone with that code can collect the order, so keep it private. Uncollected orders close and the items go back on sale.</li>
+      <li>If an item is missing at pickup, the store hands over the rest and the total goes down. Money paid by UPI for missing or cancelled items is refunded by the store.</li>
+    </ul>
     <h2>Business accounts</h2>
     <ul>
       <li>Plans are billed in advance for the chosen period. Launch prices are shown as a starting offer and may change for later periods.</li>

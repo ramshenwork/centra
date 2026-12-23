@@ -108,6 +108,11 @@ class Business(Base):
     upi_name: Mapped[str] = mapped_column(String(100), default="")   # name the UPI id is registered to
     phone_verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # WhatsApp OTP
     sound_alerts: Mapped[bool] = mapped_column(Boolean, default=True)
+    # "service" (bookings) | "product" (a store: inventory + pickup orders). Existing rows are "service".
+    kind: Mapped[str] = mapped_column(String(10), default="service")
+    # Stores only: how pickup orders are paid. "shop" (at the counter) | "upi" (store's UPI id, owner confirms)
+    # | "centra" (online through Razorpay Route, held until the pickup code is scanned).
+    pickup_payment: Mapped[str] = mapped_column(String(10), default="shop")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -274,12 +279,13 @@ class Payment(Base):
     __tablename__ = "payments"
     id: Mapped[int] = mapped_column(primary_key=True)
     business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"), index=True)
-    kind: Mapped[str] = mapped_column(String(15))   # deposit | subscription
+    kind: Mapped[str] = mapped_column(String(15))   # deposit | subscription | pickup
     booking_id: Mapped[int | None] = mapped_column(ForeignKey("bookings.id", ondelete="SET NULL"), nullable=True)
     subscription_id: Mapped[int | None] = mapped_column(ForeignKey("subscriptions.id", ondelete="SET NULL"), nullable=True)
     order_id: Mapped[str] = mapped_column(String(64), unique=True)
     payment_id: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     amount_paise: Mapped[int] = mapped_column(Integer)
+    pickup_order_id: Mapped[int | None] = mapped_column(ForeignKey("pickup_orders.id", ondelete="SET NULL"), nullable=True)
     status: Mapped[str] = mapped_column(String(12), default="created")  # created | paid | failed | refunded
     refund_id: Mapped[str] = mapped_column(String(64), default="")
     payout_status: Mapped[str] = mapped_column(String(20), default="")  # deposits: route_held | manual_pending | ""
@@ -373,3 +379,93 @@ class JobRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     outcome: Mapped[str] = mapped_column(String(20), default="running")   # running | ok | failed
     detail: Mapped[str] = mapped_column(String(255), default="")
+
+
+# ---------------------------------------------------------------- product stores
+class CatalogItem(Base):
+    """The shared product list every store picks from. Starter rows come from shared/config/catalog_items.json
+    (names only: no barcodes, no prices). A barcode is attached the first time a store scans the real packet;
+    stores add missing items, which then appear for every store. Prices are never shared: each store sets its own."""
+    __tablename__ = "catalog_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    barcode: Mapped[str | None] = mapped_column(String(20), unique=True, nullable=True)
+    name: Mapped[str] = mapped_column(String(120), index=True)
+    brand: Mapped[str] = mapped_column(String(60), default="")
+    size: Mapped[str] = mapped_column(String(30), default="")          # e.g. "500 g", "1 L", "10 tablets"
+    category: Mapped[str] = mapped_column(String(40), default="", index=True)
+    source: Mapped[str] = mapped_column(String(10), default="store")   # starter | store
+    starter_key: Mapped[str | None] = mapped_column(String(80), unique=True, nullable=True)
+    added_by_business_id: Mapped[int | None] = mapped_column(ForeignKey("businesses.id", ondelete="SET NULL"), nullable=True)
+    times_used: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Product(Base):
+    """One item a store sells. stock_qty is what the owner says is on the shelf; reserved_qty is held for
+    accepted pickup orders. Customers can order only stock_qty - reserved_qty."""
+    __tablename__ = "products"
+    __table_args__ = (UniqueConstraint("business_id", "catalog_item_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"), index=True)
+    catalog_item_id: Mapped[int | None] = mapped_column(ForeignKey("catalog_items.id", ondelete="SET NULL"), nullable=True)
+    name: Mapped[str] = mapped_column(String(120))
+    brand: Mapped[str] = mapped_column(String(60), default="")
+    size: Mapped[str] = mapped_column(String(30), default="")
+    category: Mapped[str] = mapped_column(String(40), default="")
+    barcode: Mapped[str] = mapped_column(String(20), default="", index=True)
+    price_paise: Mapped[int] = mapped_column(Integer, default=0)
+    mrp_paise: Mapped[int] = mapped_column(Integer, default=0)
+    stock_qty: Mapped[int] = mapped_column(Integer, default=0)
+    reserved_qty: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class PickupOrder(Base):
+    """A customer's pickup order. Status: requested -> accepted -> (paid) -> ready -> collected, or
+    declined | expired | cancelled. pay_status: none | pending | claimed | paid | refunded | refund_due."""
+    __tablename__ = "pickup_orders"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"), index=True)
+    code: Mapped[str] = mapped_column(String(16), unique=True)
+    customer_name: Mapped[str] = mapped_column(String(120))
+    customer_phone: Mapped[str] = mapped_column(String(32))
+    customer_email: Mapped[str] = mapped_column(String(254))
+    note: Mapped[str] = mapped_column(String(300), default="")
+    status: Mapped[str] = mapped_column(String(12), index=True, default="requested")
+    pay_mode: Mapped[str] = mapped_column(String(10), default="shop")     # snapshot of Business.pickup_payment
+    pay_status: Mapped[str] = mapped_column(String(12), default="none")
+    upi_ref: Mapped[str] = mapped_column(String(40), default="")
+    total_paise: Mapped[int] = mapped_column(Integer, default=0)          # sum of accepted (later collected) lines
+    paid_paise: Mapped[int] = mapped_column(Integer, default=0)           # what the customer paid (UPI / online)
+    refund_paise: Mapped[int] = mapped_column(Integer, default=0)         # owed back (missing items, cancel)
+    manage_nonce: Mapped[str] = mapped_column(String(32), default="")
+    manage_token_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
+    scan_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    accept_by: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    pay_by: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    collect_by: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ready_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    collected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # declined / expired / cancelled
+    close_reason: Mapped[str] = mapped_column(String(40), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    items: Mapped[list["PickupItem"]] = relationship(cascade="all, delete-orphan", lazy="selectin",
+                                                     order_by="PickupItem.id")
+
+
+class PickupItem(Base):
+    """Snapshot of each line: later price edits don't change an order."""
+    __tablename__ = "pickup_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("pickup_orders.id", ondelete="CASCADE"), index=True)
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
+    name: Mapped[str] = mapped_column(String(160))
+    price_paise: Mapped[int] = mapped_column(Integer, default=0)
+    qty_requested: Mapped[int] = mapped_column(Integer, default=1)
+    qty_accepted: Mapped[int] = mapped_column(Integer, default=0)
+    qty_collected: Mapped[int] = mapped_column(Integer, default=0)

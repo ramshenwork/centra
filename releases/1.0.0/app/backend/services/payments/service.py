@@ -43,6 +43,10 @@ def mark_paid(db: Session, order_id: str, payment_id: str, now: datetime) -> dic
     if p.kind == "subscription":
         activate_subscription(db, p, now)
         result = "active"
+    elif p.kind == "pickup":
+        from services.store import pickup
+
+        result = pickup.confirm_payment(db, p, now)
     else:
         result = engine.confirm_deposit(db, p, now)
     log.info("payment confirmed kind=%s business=%s result=%s", p.kind, p.business_id, result)
