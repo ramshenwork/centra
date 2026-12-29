@@ -11,10 +11,19 @@ public information and can only create bookings.
 Who is visible: businesses with a PAID plan (status active and plan not
 expired), Base or Top. Drafts and expired plans are invisible.
 
-The 4 tools all go through the same booking engine as the booking page
-(services/booking/engine.py), so every rule applies: service interval
+The 5 booking tools all go through the same booking engine as the booking
+page (services/booking/engine.py), so every rule applies: service interval
 wins, staff hours / breaks / leave / suspensions, closures, the rolling
 2-month window, deposit holds and double-booking protection.
+
+Product stores (pickup orders): 4 more tools, search_items, get_store,
+create_pickup_order and get_pickup_order, use the same code as the public
+store page (services/store/search.py, services/store/pickup.py). Stores are
+visible exactly as on their public page (status active, kind product).
+The assistant never takes payment and never sees the pickup code or QR: it
+gives the customer the order link, and everything after that happens on
+CENTRA's own order page. AI orders are tagged in the logs only
+(event mcp.pickup_created); the owner sees them like any other order.
 
 Location: the assistant passes the customer's city/area as text; this
 server matches it against business name, city, address and type and
@@ -37,11 +46,13 @@ from sqlalchemy import select
 from app_platform.config import get_settings, load_json_config
 from app_platform.errors import AppError
 from app_platform.logger import get_logger
-from app_platform.timeutil import label_12h
+from app_platform.timeutil import fmt_local, label_12h
 from dbhandlers.database import session_factory, utcnow
 from dbhandlers.models import Business, Service, Staff
 from middlewares.rate_limit import check as rate_check
 from services.booking import engine
+from services.store import pickup as store_pickup
+from services.store import search as store_search
 from services.offers import service as offers_svc
 from services.reviews.service import ratings_for
 
@@ -80,6 +91,19 @@ Then:
      they must open the manage link and tap "I've paid". The business then confirms the booking.
 Offers: some businesses give a percent off the whole bill for appointments that START in a quiet-hour window.
 check_availability marks those times with offer_percent; mention the offer when suggesting times.
+
+C. Products at local stores (kirana, medical (over the counter only), stationery, bakery), ordered for PICKUP:
+   - FIRST get the customer's area/locality and city, then call search_items with the item and `area`.
+     Stores listing that area come first ("match": "listed area").
+   - get_store with the chosen slug lists that store's products (ids, prices, how many are available) and
+     how payment works there. Use `query` to narrow a long list (e.g. "biscuits").
+   - BEFORE create_pickup_order, read back the store, the items with quantities, the estimated total and the
+     customer's name, email and phone, and get their explicit confirmation. Only use product ids returned by
+     search_items or get_store; never invent them.
+   - create_pickup_order returns the order code and the ORDER LINK: give both to the customer and follow the
+     result's next_step. The store accepts within a few minutes and may lower quantities (the total can only
+     go down). Payment, the pickup QR and cancelling all happen on the order link; you never take payment.
+   - get_pickup_order with the order link tells the customer where their order stands and what to do next.
 
 All times are 24-hour HH:MM in India time (Asia/Kolkata). Bookings can be made up to 2 months ahead.
 Only use information returned by these tools; if something is not listed, say you don't know.
@@ -301,8 +325,100 @@ def _ratings_text(r: dict | None) -> dict:
             "note": "Average stars out of 5 from customers who verified their phone and visited."}
 
 
+# ------------------------------------------------------------------ product stores (pickup)
+STORE_PRODUCTS_SHOWN = 60
+PAY_TEXT = {
+    "shop": "Pay at the store when collecting.",
+    "upi": "After the store accepts, pay by UPI straight to the store from the order link, then tap \"I've paid\".",
+    "centra": "After the store accepts, pay online on the order link (UPI, card, netbanking).",
+}
+CLOSE_TEXT = {"not_accepted": "the store didn't accept it in time", "not_paid": "it wasn't paid in time",
+              "not_collected": "it wasn't collected in time"}
+
+
+def _store_for(db, slug: str) -> Business:
+    """Same rule as the public store page: an active product store."""
+    biz = db.scalars(select(Business).where(Business.slug == (slug or "").strip().lower())).first()
+    if biz is None or biz.status != "active" or biz.kind != "product":
+        raise ToolError(f"No CENTRA store found with slug '{slug}'. Use search_items first.")
+    return biz
+
+
+def _item(p: dict) -> dict:
+    return {"product_id": p["id"], "item": p["label"], "category": p["category"], "price_inr": p["price"],
+            "available": p["available"]}
+
+
+def _order_token(order_link: str) -> str:
+    raw = (order_link or "").strip()
+    m = re.search(r"[?&]token=([^&#\s]+)", raw)
+    from urllib.parse import unquote
+    return unquote(m.group(1)) if m else raw
+
+
+def _when(iso_dt) -> str:
+    return fmt_local(iso_dt) if iso_dt else ""
+
+
+def _pickup_status(o) -> tuple[str, str]:
+    """(plain status, what the customer does next) for an order."""
+    s = get_settings()
+    st, pay = o.status, o.pay_status
+    if st == "requested":
+        return ("Waiting for the store to accept",
+                f"The store accepts by {_when(o.accept_by)} (India time) and may lower quantities if something is "
+                "short. Watch the order link.")
+    if st in ("accepted", "ready"):
+        ready = " The order is packed and ready." if st == "ready" else ""
+        if o.pay_mode in ("upi", "centra") and pay == "pending":
+            how = "by UPI to the store, then tap \"I've paid\"" if o.pay_mode == "upi" else "online"
+            return ("Accepted: waiting for payment",
+                    f"Pay ₹{o.total_paise / 100:,.2f} {how} on the order link by {_when(o.pay_by)} (India time), or "
+                    f"the order is cancelled.{ready}")
+        if pay == "claimed":
+            return ("Accepted: UPI payment being checked by the store",
+                    f"Collect by {_when(o.collect_by)} (India time): show the pickup QR from the order link at the "
+                    f"counter.{ready}")
+        paid = "Paid. " if pay == "paid" else f"Pay ₹{o.total_paise / 100:,.2f} at the store. "
+        return ("Accepted: ready to collect" if st == "ready" or pay == "paid" or o.pay_mode == "shop" else "Accepted",
+                f"{paid}Collect by {_when(o.collect_by)} (India time): show the pickup QR from the order link at "
+                f"the counter.{ready}")
+    if st == "collected":
+        return "Collected", "Nothing to do: the order was handed over."
+    if st == "declined":
+        return "Declined by the store", f"The store couldn't fill it ({o.close_reason}). Try another store."
+    if st == "cancelled":
+        return "Cancelled", "Nothing to do."
+    if st == "expired":
+        why = CLOSE_TEXT.get(o.close_reason, o.close_reason)
+        money = " The online payment was refunded." if pay == "refunded" else ""
+        return "Expired", f"The order closed because {why}.{money}"
+    return st, ""
+
+
+def _pickup_result(db, biz: Business, o, token: str) -> dict:
+    v = store_pickup.customer_view(db, biz, o)
+    status, next_step = _pickup_status(o)
+    lines = []
+    for i in v["items"]:
+        line = {"item": i["name"], "price_inr": i["price"], "qty_ordered": i["requested"]}
+        if o.status == "collected":
+            line["qty_handed_over"] = i["collected"]
+        elif o.status in ("accepted", "ready") or (o.status in ("cancelled", "expired") and o.accepted_at):
+            line["qty_confirmed_by_store"] = i["accepted"]
+        lines.append(line)
+    out = {"order_code": o.code, "status": status, "store": biz.name, "store_slug": biz.slug,
+           "address": v["store"]["address"], "store_phone": biz.phone, "items": lines,
+           "total_inr": o.total_paise / 100, "payment": PAY_TEXT.get(o.pay_mode, ""),
+           "payment_status": v["payLabel"], "order_link": f"{get_settings().base_url}/pickup?token={token}",
+           "next_step": next_step}
+    if o.status in ("collected",) and o.paid_paise > o.total_paise:
+        out["refund_inr"] = (o.paid_paise - o.total_paise) / 100
+    return out
+
+
 def build_server() -> MCPServer:
-    mcp = MCPServer(name="CENTRA", title="CENTRA bookings", version="1.0.0", instructions=INSTRUCTIONS,
+    mcp = MCPServer(name="CENTRA", title="CENTRA bookings and pickup", version="1.0.0", instructions=INSTRUCTIONS,
                     website_url=get_settings().base_url)
 
     @mcp.tool(description="Find bookable CENTRA businesses NEAR the customer. `area` is REQUIRED: the customer's "
@@ -529,6 +645,117 @@ def build_server() -> MCPServer:
         else:
             result["next_step"] = "Confirmed. The customer can view, reschedule or cancel with the manage link."
         return result
+
+    # ---------------------------------------------------------------- product stores (pickup)
+    @mcp.tool(description="Find local CENTRA STORES (kirana / grocery, medical (over the counter only), stationery, "
+                          "bakery) that have an item IN STOCK NOW, for pickup. `item` is what the customer wants "
+                          "(e.g. 'toor dal', 'parle g', 'notebook', 'cake'). `area` is REQUIRED: the customer's "
+                          "current area/locality and city (ask them first). Returns stores with matching items, "
+                          "product ids, prices and how many are available.")
+    @_logged
+    def search_items(item: str, area: str = "", city: str = "") -> dict:
+        _limit("store-search", 60, 60)
+        if not _area_tokens(area) and not (city or "").strip():
+            return {"stores": [], "count": 0, "needs_location": True,
+                    "note": "Ask the customer for their current area/locality and city, then search again with it "
+                            "as `area`."}
+        with session_factory()() as db:
+            res = store_search.search_items(db, item or "", area=area or "", city=city or "")
+        base = get_settings().base_url
+        stores = [{"slug": r["slug"], "name": r["name"], "areas": r["areas"], "address": r["address"],
+                   "hours": r["hours"], "match": r["match"] or "other area", "store_page": f"{base}/{r['slug']}",
+                   "items": [_item(p) for p in r["items"]]} for r in res["results"]]
+        log.info("mcp store search results=%s", len(stores))
+        return {"stores": stores, "count": len(stores),
+                "note": ("Suggest 'listed area' stores first; use the addresses to judge which is nearest. Use "
+                         "get_store to see a store's full list." if stores else
+                         "No CENTRA store has that item in stock right now. Try a simpler name (e.g. 'dal' instead "
+                         "of a brand), a nearby area, or the city.")}
+
+    @mcp.tool(description="One store's products for pickup: product ids, prices, how many are available now, and "
+                          "how payment works at this store. Optional `query` narrows the list (e.g. 'biscuits', "
+                          f"'milk'); at most {STORE_PRODUCTS_SHOWN} products are returned.")
+    @_logged
+    def get_store(slug: str, query: str = "") -> dict:
+        _limit("store-view", 60, 60)
+        s = get_settings()
+        with session_factory()() as db:
+            biz = _store_for(db, slug)
+            store_pickup.expire_due(db, utcnow(), biz.id)
+            db.commit()
+            page = store_search.store_page(db, biz, store_pickup.pay_mode(biz), s)
+        words = [w for w in " ".join((query or "").lower().split()).split() if len(w) >= 2]
+        prods = [p for p in page["products"] if p["available"] > 0]
+        if words:
+            prods = [p for p in prods if all(w in f"{p['label']} {p['category']}".lower() for w in words)]
+        shown = prods[:STORE_PRODUCTS_SHOWN]
+        out = {"slug": page["slug"], "name": page["name"], "type": page["type"], "address": page["address"],
+               "areas": page["areas"], "phone": page["phone"], "open_days": page["days"], "hours": page["hours"],
+               "payment": PAY_TEXT.get(page["payMode"], ""),
+               "rules": (f"The store accepts within {s.pickup_accept_minutes} minutes and may lower quantities. "
+                         + (f"Pay within {s.pickup_pay_minutes} minutes of acceptance. " if page["payMode"] != "shop"
+                            else "") + f"Collect within {s.pickup_collect_hours} hours."),
+               "categories": page["categories"], "products": [_item(p) for p in shown],
+               "store_page": f"{s.base_url}/{page['slug']}"}
+        if len(prods) > len(shown):
+            out["note"] = (f"{len(prods)} products match; only {len(shown)} are listed. Use `query` to narrow "
+                           "(an item name or a category above).")
+        elif not prods:
+            out["note"] = "Nothing matching is available at this store right now."
+        return out
+
+    @mcp.tool(description="Place a PICKUP order at a store. Only call after the customer has confirmed the store, "
+                          "the items and quantities and the estimated total, and given their name, email and phone. "
+                          "`items` is a list of {product_id, qty} using ids from search_items / get_store. Returns "
+                          "the order code and the order link the customer uses to follow, pay, see the pickup QR or "
+                          "cancel.")
+    @_logged
+    def create_pickup_order(slug: str, items: list[dict], customer_name: str, customer_email: str,
+                            customer_phone: str, note: str = "") -> dict:
+        _limit("pickup-order", 30, 600)
+        lines = []
+        for ln in items or []:
+            if not isinstance(ln, dict):
+                raise ToolError("Each item must be {product_id, qty}.")
+            lines.append({"product_id": ln.get("product_id"), "qty": ln.get("qty", 1)})
+        with session_factory()() as db:
+            biz = _store_for(db, slug)
+            try:
+                o, token = store_pickup.create_order(db, biz, lines, customer_name, customer_phone, customer_email,
+                                                     (note or "")[:300], utcnow())
+            except AppError as e:
+                db.rollback()
+                raise ToolError(e.message)
+            db.commit()
+            db.refresh(o)
+            result = _pickup_result(db, biz, o, token)
+        log.info("mcp pickup order created business=%s order=%s", biz.id, o.code,
+                 extra={"event": "mcp.pickup_created", "source": "ai", "business_id": biz.id, "order": o.code})
+        result["total_inr_estimate"] = result.pop("total_inr")
+        result["next_step"] = (f"{result['next_step']} {result['payment']} Give the customer the order code and the "
+                               "order link: they follow the order, pay (if needed), show the pickup QR and can cancel "
+                               "there.")
+        return result
+
+    @mcp.tool(description="Where a pickup order stands, from the customer's order link (or its token): status, "
+                          "items (with any quantities the store lowered), total, payment status and what to do "
+                          "next. Never returns the pickup code: the customer sees it on the order link.")
+    @_logged
+    def get_pickup_order(order_link: str) -> dict:
+        _limit("pickup-status", 60, 600)
+        token = _order_token(order_link)
+        with session_factory()() as db:
+            try:
+                o = store_pickup.order_by_token(db, token)
+            except AppError as e:
+                raise ToolError(e.message)
+            biz = db.get(Business, o.business_id)
+            if biz is None:
+                raise ToolError("This order link isn't valid.")
+            store_pickup.expire_due(db, utcnow(), biz.id)
+            db.commit()
+            db.refresh(o)
+            return _pickup_result(db, biz, o, token)
 
     return mcp
 

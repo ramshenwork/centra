@@ -26,7 +26,8 @@ def test_mcp_search_book_and_dashboard(app_client):
     signup_business(app_client, "ai@x.com", "ai-salon")
     with TestClient(app_client.app) as c:
         names = [t["name"] for t in rpc(c, "tools/list").json()["result"]["tools"]]
-        assert names == ["search_businesses", "find_business", "get_business", "check_availability", "create_booking"]
+        assert names == ["search_businesses", "find_business", "get_business", "check_availability", "create_booking",
+                         "search_items", "get_store", "create_pickup_order", "get_pickup_order"]
         err, found = call(c, "search_businesses", query="manicure", area="Madhapur, Hyderabad")
         assert not err and found["businesses"][0]["slug"] == "ai-salon" and found["area_matched"]
         err, biz = call(c, "get_business", slug="ai-salon")
