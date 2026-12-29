@@ -14,12 +14,14 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app_platform.config import DATA_DIR, FRONTEND_DIR, get_settings
 from app_platform.errors import AppError
+from app_platform.hub import start_hub
 from app_platform.logger import get_logger, request_id_var, setup_logging
 from dbhandlers.database import create_all, init_engine
 from middlewares.security import SecurityMiddleware
@@ -61,12 +63,15 @@ def create_app(database_url: str | None = None) -> FastAPI:
         from services.jobs import scheduler
 
         task = asyncio.create_task(scheduler.loop()) if s.scheduler_enabled else None
+        hub = start_hub("1.0.0")  # None unless CENTER_KEY is set
         try:
             async with mcp.session_manager.run():
                 yield
         finally:
             if task is not None:
                 task.cancel()
+            if hub:
+                await run_in_threadpool(hub.stop)
 
     app = FastAPI(title="CENTRA", version="1.0.0", docs_url=None if s.is_production else "/api/docs",
                   redoc_url=None, openapi_url=None if s.is_production else "/api/openapi.json", lifespan=lifespan)

@@ -24,6 +24,7 @@ def app_client(tmp_path, monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "test-secret")
     monkeypatch.setenv("STORAGE_BACKEND", "local")
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")  # tests run the daily jobs directly
+    monkeypatch.setenv("CENTER_KEY", "")  # never report test runs to the real hub
     from app_platform import config
     config.reset_settings_cache()
     import app_platform.config as cfg

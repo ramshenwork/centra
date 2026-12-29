@@ -28,6 +28,7 @@ Set `TEST_OTP_CODE=454545` in Render to make every OTP that fixed code, and `EMA
 
 - **Health:** `GET /health` (process up) and `GET /ready` (database reachable + pages present).
 - **Logs:** Render's log tab and `shared/logs/app/app.log`. Lines never contain passwords, codes, tokens or full phone numbers.
+- **Logging hub:** with `CENTER_KEY` set, logs and a once-a-minute health check also go to Center (`/center` on Riya's server). Page-request lines are left out, and crashes are sent as error type and code location only; the full error is in Render's log tab. It is read-only and off when the key is empty. If the hub is down, CENTRA is unaffected.
 - **Data:** Supabase Table Editor. Use a read-only role for browsing.
 - **Change prices:** edit `shared/config/pricing.json`, then restart.
 - **Add or rename services in the sign-up lists:** edit `shared/config/catalog.json`, then restart. This only affects new sign-ups.

@@ -98,6 +98,9 @@ class Settings:
     pickup_pay_minutes: int = 30         # after acceptance, the customer must pay (UPI / online) within this
     pickup_collect_hours: int = 24       # after acceptance (or payment), the customer must collect within this
     pickup_online_enabled: bool = False  # Razorpay Route pickups: off until keys + the payments decision
+    # Logging hub (app_platform/hub.py). Empty key = off.
+    center_url: str = ""
+    center_key: str = ""
     extra: dict = field(default_factory=dict)
 
     @property
@@ -170,6 +173,8 @@ def _build_settings(env: dict[str, str]) -> Settings:
         pickup_pay_minutes=int(get("PICKUP_PAY_MINUTES", "30")),
         pickup_collect_hours=int(get("PICKUP_COLLECT_HOURS", "24")),
         pickup_online_enabled=_bool(get("PICKUP_ONLINE_ENABLED"), False),
+        center_url=get("CENTER_URL").strip() or "https://riya-34nn.onrender.com",
+        center_key=get("CENTER_KEY").strip(),
     )
 
 
