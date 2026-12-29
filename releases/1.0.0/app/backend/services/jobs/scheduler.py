@@ -99,11 +99,16 @@ def run_due_jobs(now: datetime | None = None) -> dict:
 
 
 def run_pickup_timers(now: datetime | None = None) -> int:
-    """Every tick (not daily): close pickup orders whose accept / pay / collect timer ran out."""
+    """Every tick (not daily): close pickup orders whose accept / pay / collect timer ran out, then retry
+    failed store payouts (pickup.retry_payouts)."""
     from services.store import pickup
 
     with session_factory()() as db:
         n = pickup.sweep(db, now or utcnow())
+    with session_factory()() as db:
+        paid_out = pickup.retry_payouts(db, now or utcnow())
+    if paid_out:
+        log.info("pickup payouts retried %s", paid_out, extra={"event": "job.pickup_payouts", "settled": paid_out})
     if n:
         log.info("pickup timers closed %s order(s)", n, extra={"event": "job.pickup_timers", "closed": n})
     return n

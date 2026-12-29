@@ -7,7 +7,7 @@ owner can see what happens before deciding fees / commission / no-show / settlem
   3. customer cancels after paying -> full refund
   4. no-show (collect window runs out) -> full refund
   5. payment arrives after the order closed -> auto refund
-  6. transfer to the store fails -> parked as transfer_pending (stays parked: no retry exists yet)
+  6. transfer to the store fails -> parked as transfer_pending -> retry_payouts sends (and releases) it later
   7. switch off / no linked account -> falls back to pay at the store
 Service businesses and deposits are not touched by this file. SQLite + mock payments; nothing external.
 """
@@ -156,8 +156,102 @@ def test_demo_online_transfer_failure_is_parked(app_client, store_price, monkeyp
     assert o.pay_status == "paid" and p.settlement == "transfer_pending" and not p.transfer_id
     pin = c.get(f"/api/public/pickup?token={token}").json()["pickupCode"]
     assert c.post(f"/api/dashboard/store/pickups/{oid}/collect", json={"code": pin}).status_code == 200
-    # KNOWN GAP (today's code): nothing retries it, so the store's share is never sent.
+    assert _payment(code)[1].settlement == "transfer_pending"          # collection alone can't pay the store
+    from dbhandlers.database import session_factory, utcnow
+    from services.store import pickup
+    with session_factory()() as db:                                      # Razorpay still down: stays parked
+        assert pickup.retry_payouts(db, utcnow()) == 0
     assert _payment(code)[1].settlement == "transfer_pending"
+    monkeypatch.undo()                                                   # Razorpay back
+    _online(monkeypatch, "online-six")
+    with session_factory()() as db:
+        assert pickup.retry_payouts(db, utcnow()) == 1
+    p = _payment(code)[1]
+    assert p.transfer_id.startswith("trf_mock_") and p.settlement == "released"
+    with session_factory()() as db:                                      # nothing left to do
+        assert pickup.retry_payouts(db, utcnow()) == 0
+
+
+def test_demo_online_transfer_retry_before_collection_holds(app_client, store_price, monkeypatch):
+    from services.payments import gateway
+    from dbhandlers.database import session_factory, utcnow
+    from services.store import pickup
+    c = app_client
+    signup_store(c, "on8@example.com", "online-eight")
+    _online(monkeypatch, "online-eight")
+    jam = add(c, "Jam", 150, 3)
+    token, code, oid = _ordered_and_accepted(c, "online-eight", [(jam["id"], 1)])
+    real = gateway.create_held_transfer
+    monkeypatch.setattr(gateway, "create_held_transfer", lambda *a, **k: (_ for _ in ()).throw(gateway.GatewayError()))
+    _pay(c, token)
+    monkeypatch.setattr(gateway, "create_held_transfer", real)
+    with session_factory()() as db:
+        assert pickup.retry_payouts(db, utcnow()) == 1
+    assert _payment(code)[1].settlement == "held"                        # still waiting for the scan
+    pin = c.get(f"/api/public/pickup?token={token}").json()["pickupCode"]
+    assert c.post(f"/api/dashboard/store/pickups/{oid}/collect", json={"code": pin}).status_code == 200
+    assert _payment(code)[1].settlement == "released"
+
+
+def test_demo_online_release_failure_is_retried(app_client, store_price, monkeypatch):
+    from services.payments import gateway
+    from dbhandlers.database import session_factory, utcnow
+    from services.store import pickup
+    c = app_client
+    signup_store(c, "on9@example.com", "online-nine")
+    _online(monkeypatch, "online-nine")
+    egg = add(c, "Eggs", 90, 3)
+    token, code, oid = _ordered_and_accepted(c, "online-nine", [(egg["id"], 1)])
+    _pay(c, token)
+    real = gateway.release_transfer
+    monkeypatch.setattr(gateway, "release_transfer", lambda *a, **k: (_ for _ in ()).throw(gateway.GatewayError()))
+    pin = c.get(f"/api/public/pickup?token={token}").json()["pickupCode"]
+    assert c.post(f"/api/dashboard/store/pickups/{oid}/collect", json={"code": pin}).status_code == 200
+    assert _payment(code)[1].settlement == "release_pending"
+    with session_factory()() as db:
+        assert pickup.retry_payouts(db, utcnow()) == 0
+    monkeypatch.setattr(gateway, "release_transfer", real)
+    with session_factory()() as db:
+        assert pickup.retry_payouts(db, utcnow()) == 1
+    assert _payment(code)[1].settlement == "released"
+
+
+def test_demo_online_late_transfer_after_shortfall_sends_reduced_share(app_client, store_price, monkeypatch):
+    from services.payments import gateway
+    from dbhandlers.database import session_factory, utcnow
+    from services.store import pickup
+    c = app_client
+    signup_store(c, "on10@example.com", "online-ten")
+    _online(monkeypatch, "online-ten")
+    atta = add(c, "Atta", 300, 4)
+    token, code, oid = _ordered_and_accepted(c, "online-ten", [(atta["id"], 2)])     # Rs 600
+    real = gateway.create_held_transfer
+    monkeypatch.setattr(gateway, "create_held_transfer", lambda *a, **k: (_ for _ in ()).throw(gateway.GatewayError()))
+    _pay(c, token)
+    item = c.get("/api/dashboard/store/pickups").json()["orders"][0]["items"][0]
+    pin = c.get(f"/api/public/pickup?token={token}").json()["pickupCode"]
+    assert c.post(f"/api/dashboard/store/pickups/{oid}/collect",
+                  json={"code": pin, "missing": [{"item_id": item["id"], "qty": 1}]}).status_code == 200
+    sent = {}
+
+    def spy(payment_id, account, amount, until, notes):
+        sent["amount"] = amount
+        return real(payment_id, account, amount, until, notes)
+    monkeypatch.setattr(gateway, "create_held_transfer", spy)
+    with session_factory()() as db:
+        assert pickup.retry_payouts(db, utcnow()) == 1
+    # Rs 600 paid - fee - Rs 300 already refunded to the customer from CENTRA's balance
+    assert sent["amount"] == 60000 - gateway.mock_fee(60000) - 30000
+    assert _payment(code)[1].settlement == "released"
+
+
+def test_scheduler_tick_runs_payout_retry(app_client, monkeypatch):
+    from services.jobs import scheduler
+    from services.store import pickup
+    calls = []
+    monkeypatch.setattr(pickup, "retry_payouts", lambda db, now: calls.append(now) or 0)
+    scheduler.run_pickup_timers()
+    assert len(calls) == 1
 
 
 def test_demo_online_off_falls_back_to_shop(app_client, store_price, monkeypatch):

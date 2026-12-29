@@ -448,11 +448,13 @@ def confirm_payment(db: Session, p: Payment, now: datetime) -> str:
 
 
 def _hold(biz: Business, o: PickupOrder, p: Payment) -> None:
-    """Send (amount - Razorpay fee) to the store's linked account, on hold until collection."""
+    """Send (amount - Razorpay fee - anything already refunded) to the store's linked account, on hold until
+    collection. refund_paise is 0 on the first try; it matters when retry_payouts sends a share late, after a
+    shortfall at hand-over was refunded from CENTRA's balance."""
     try:
         fee = gateway.mock_fee(p.amount_paise) if gateway.is_mock() else int(gateway.fetch_payment(p.payment_id).get("fee") or 0)
         p.fee_paise = fee
-        share = p.amount_paise - fee
+        share = p.amount_paise - fee - (o.refund_paise or 0)
         if share > 0:
             until = _unix((o.collect_by or o.created_at) + timedelta(days=HOLD_SAFETY_DAYS))
             p.transfer_id = gateway.create_held_transfer(p.payment_id, biz.linked_account_id, share, until,
@@ -660,6 +662,56 @@ def sweep(db: Session, now: datetime) -> int:
     n = expire_due(db, now)
     db.commit()
     return n
+
+
+def retry_payouts(db: Session, now: datetime) -> int:
+    """Scheduler tick: retry store payouts that Razorpay failed on.
+    - transfer_pending: the store's share was never sent. Send it now (held); if the order was already
+      collected, release it straight away.
+    - release_pending: the share was sent but releasing it at collection failed. Release it now.
+    Only paid online pickup payments are touched; service deposits have their own retry (centra_deposit.sweep).
+    Each payment is committed on its own, so one failure can't undo the others. Returns how many were settled."""
+    parked = db.scalars(select(Payment.id).where(
+        Payment.kind == "pickup", Payment.status == "paid",
+        Payment.settlement.in_(("transfer_pending", "release_pending")))).all()
+    done = 0
+    for pid in parked:
+        p = db.get(Payment, pid)
+        biz = db.get(Business, p.business_id) if p else None
+        if p is None or biz is None:
+            continue
+        with _business_lock(biz.id):
+            _lock_business_row(db, biz.id)
+            db.refresh(p)
+            o = db.get(PickupOrder, p.pickup_order_id)
+            if o is None or p.status != "paid" or p.settlement not in ("transfer_pending", "release_pending"):
+                db.rollback()
+                continue
+            if o.status not in ("accepted", "ready", "collected"):
+                # Closed without collection but the money wasn't refunded: needs a person, not a payout.
+                log.error("pickup payout skipped order=%s status=%s", o.code, o.status,
+                          extra=_event("failed", o, step="retry_skipped"))
+                db.rollback()
+                continue
+            if p.settlement == "transfer_pending":
+                if not biz.linked_account_id:
+                    db.rollback()
+                    continue
+                _hold(biz, o, p)                       # sets held, or leaves transfer_pending on failure
+                if p.settlement == "held" and o.status == "collected":
+                    p.settlement = "release_pending" if p.transfer_id else "released"
+            if p.settlement == "release_pending":
+                try:
+                    gateway.release_transfer(p.transfer_id)
+                    p.settlement = "released"
+                except GatewayError:
+                    log.error("pickup release retry failed order=%s", o.code, extra=_event("failed", o, step="release"))
+            if p.settlement in ("held", "released"):
+                done += 1
+                log.info("pickup payout retried order=%s settlement=%s", o.code, p.settlement,
+                         extra=_event("payout_retried", o, settlement=p.settlement))
+            db.commit()
+    return done
 
 
 # ------------------------------------------------------------------ helpers
