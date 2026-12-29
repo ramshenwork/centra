@@ -13,6 +13,7 @@ Jobs, in order:
   review_invites   private rating links for visits that just happened
   feedback_digest  the daily CENTRA feedback email to SUPPORT_EMAIL
   deposit_settlement  CENTRA deposits: retry parked Razorpay steps; keep deposits with no check-in
+  pickup_payout_digest  email ALERT_EMAIL the online pickup payouts to stores still failing after an hour
 
 Every tick (5 minutes) it also closes pickup orders whose timers ran out (run_pickup_timers); the store
 pages do the same whenever they are opened, so a timer is never more than a few minutes late.
@@ -34,6 +35,7 @@ from app_platform.timeutil import local_now
 from dbhandlers.database import session_factory, utcnow
 from dbhandlers.models import JobRun
 from services.payments import centra_deposit
+from services.store import pickup as store_pickup
 from services.reviews import service as reviews
 
 log = get_logger("jobs")
@@ -42,7 +44,8 @@ CHECK_EVERY_SECONDS = 300
 RETRY_FAILED_AFTER = timedelta(hours=1)
 TAKE_OVER_STUCK_AFTER = timedelta(hours=2)
 JOBS = (("review_invites", reviews.send_review_invites), ("feedback_digest", reviews.send_feedback_digest),
-        ("deposit_settlement", centra_deposit.sweep))
+        ("deposit_settlement", centra_deposit.sweep), ("pickup_payout_digest", store_pickup.stuck_payout_digest))
+_last_alert_check: datetime | None = None     # in memory: a restart may skip one window (the daily digest covers it)
 
 
 def _claim(db, name: str, now: datetime) -> bool:
@@ -100,13 +103,18 @@ def run_due_jobs(now: datetime | None = None) -> dict:
 
 def run_pickup_timers(now: datetime | None = None) -> int:
     """Every tick (not daily): close pickup orders whose accept / pay / collect timer ran out, then retry
-    failed store payouts (pickup.retry_payouts)."""
+    failed store payouts (pickup.retry_payouts) and email ALERT_EMAIL about any failing for over an hour."""
+    global _last_alert_check
     from services.store import pickup
 
+    now = now or utcnow()
     with session_factory()() as db:
-        n = pickup.sweep(db, now or utcnow())
+        n = pickup.sweep(db, now)
     with session_factory()() as db:
-        paid_out = pickup.retry_payouts(db, now or utcnow())
+        paid_out = pickup.retry_payouts(db, now)
+    with session_factory()() as db:              # after the retry, so a payout that just went through isn't alerted
+        pickup.alert_new_stuck_payouts(db, now, _last_alert_check or now - timedelta(seconds=CHECK_EVERY_SECONDS))
+    _last_alert_check = now
     if paid_out:
         log.info("pickup payouts retried %s", paid_out, extra={"event": "job.pickup_payouts", "settled": paid_out})
     if n:

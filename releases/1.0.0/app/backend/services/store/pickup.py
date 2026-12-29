@@ -664,6 +664,65 @@ def sweep(db: Session, now: datetime) -> int:
     return n
 
 
+STUCK_ALERT_AFTER = timedelta(hours=1)       # a payout still failing this long after payment is alerted
+_PARKED = ("transfer_pending", "release_pending")
+
+
+def stuck_payouts(db: Session, paid_before: datetime, paid_after: datetime | None = None) -> list[tuple]:
+    """Online pickup payouts still parked (Razorpay failing) whose payment arrived in (paid_after, paid_before].
+    Returns [(payment, order, business)], oldest first."""
+    stmt = select(Payment).where(Payment.kind == "pickup", Payment.status == "paid",
+                                 Payment.settlement.in_(_PARKED), Payment.paid_at <= paid_before)
+    if paid_after is not None:
+        stmt = stmt.where(Payment.paid_at > paid_after)
+    out = []
+    for p in db.scalars(stmt.order_by(Payment.paid_at)).all():
+        o, biz = db.get(PickupOrder, p.pickup_order_id), db.get(Business, p.business_id)
+        if o is not None and biz is not None:
+            out.append((p, o, biz))
+    return out
+
+
+def _stuck_lines(rows: list[tuple], now: datetime) -> list[str]:
+    step = {"transfer_pending": "share never sent to the store", "release_pending": "held share not released"}
+    lines = []
+    for p, o, biz in rows:
+        hours = (now - p.paid_at).total_seconds() / 3600 if p.paid_at else 0
+        lines.append(f"- {o.code} · {biz.name} ({biz.slug}) · Rs {p.amount_paise / 100:,.2f} · "
+                     f"{step.get(p.settlement, p.settlement)} · order {o.status} · stuck {hours:.1f} h · "
+                     f"Razorpay payment {p.payment_id}")
+    return lines
+
+
+def _send_stuck_alert(subject: str, intro: str, rows: list[tuple], now: datetime) -> None:
+    from services.auth.email_sender import send_email
+
+    body = "\n".join([intro, "", *_stuck_lines(rows, now), "",
+                      "CENTRA retries these every 5 minutes. If they keep failing, check the store's Razorpay "
+                      "Route linked account and the Razorpay dashboard."])
+    send_email(get_settings().alert_email, subject, body, critical=False)
+
+
+def alert_new_stuck_payouts(db: Session, now: datetime, since: datetime) -> int:
+    """Every tick: one email to ALERT_EMAIL for payouts that crossed STUCK_ALERT_AFTER since the last tick."""
+    rows = stuck_payouts(db, now - STUCK_ALERT_AFTER, since - STUCK_ALERT_AFTER)
+    if rows:
+        _send_stuck_alert(f"CENTRA: {len(rows)} store payout(s) failing for over an hour",
+                          "These online pickup payouts to stores have failed for over an hour:", rows, now)
+        for p, o, _ in rows:
+            log.error("pickup payout stuck order=%s", o.code, extra=_event("payout_stuck", o, settlement=p.settlement))
+    return len(rows)
+
+
+def stuck_payout_digest(db: Session, now: datetime) -> str:
+    """Daily job: one email to ALERT_EMAIL listing every payout still stuck (no email when there are none)."""
+    rows = stuck_payouts(db, now - STUCK_ALERT_AFTER)
+    if rows:
+        _send_stuck_alert(f"CENTRA daily: {len(rows)} store payout(s) still failing",
+                          "Online pickup payouts to stores that are still failing:", rows, now)
+    return f"stuck={len(rows)}"
+
+
 def retry_payouts(db: Session, now: datetime) -> int:
     """Scheduler tick: retry store payouts that Razorpay failed on.
     - transfer_pending: the store's share was never sent. Send it now (held); if the order was already

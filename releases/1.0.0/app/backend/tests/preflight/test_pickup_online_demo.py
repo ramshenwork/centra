@@ -264,3 +264,65 @@ def test_demo_online_off_falls_back_to_shop(app_client, store_price, monkeypatch
     _online(monkeypatch, "online-seven", enabled=False)                 # account, but switch off
     r = order(c, "online-seven", [(p["id"], 1)], email="x@example.com", phone="9000000002").json()
     assert r["order"]["payMode"] == "shop"
+
+
+def test_stuck_payout_alerts_admin_once_then_daily(app_client, store_price, monkeypatch):
+    from services.payments import gateway
+    from dbhandlers.database import session_factory, utcnow
+    from services.jobs import scheduler
+    from services.store import pickup
+    c = app_client
+    signup_store(c, "on11@example.com", "online-eleven")
+    _online(monkeypatch, "online-eleven")
+    rice = add(c, "Rice", 500, 2)
+    token, code, _ = _ordered_and_accepted(c, "online-eleven", [(rice["id"], 1)])
+    monkeypatch.setattr(gateway, "create_held_transfer", lambda *a, **k: (_ for _ in ()).throw(gateway.GatewayError()))
+    _pay(c, token)
+    paid_at = _payment(code)[1].paid_at
+    sent = []
+    monkeypatch.setattr("services.auth.email_sender.send_email",
+                        lambda to, subject, body, **k: sent.append((to, subject, body)) or True)
+    monkeypatch.setattr(scheduler, "_last_alert_check", None)
+    tick = timedelta(seconds=scheduler.CHECK_EVERY_SECONDS)
+    scheduler.run_pickup_timers(paid_at + timedelta(minutes=30))              # under an hour: quiet
+    assert sent == []
+    t = paid_at + timedelta(minutes=58)
+    for _ in range(3):                                                        # crosses 1 h: exactly one email
+        scheduler.run_pickup_timers(t)
+        t += tick
+    assert len(sent) == 1
+    to, subject, body = sent[0]
+    from app_platform.config import get_settings
+    assert to == get_settings().alert_email and "1 store payout" in subject
+    assert code in body and "online-eleven" in body and "share never sent" in body
+    scheduler.run_pickup_timers(t + timedelta(hours=3))                       # later ticks stay quiet
+    assert len(sent) == 1
+    with session_factory()() as db:                                           # daily digest lists it again
+        assert pickup.stuck_payout_digest(db, paid_at + timedelta(hours=5)) == "stuck=1"
+    assert len(sent) == 2 and "daily" in sent[1][1] and code in sent[1][2]
+
+
+def test_payout_that_recovers_is_not_alerted(app_client, store_price, monkeypatch):
+    from services.payments import gateway
+    from dbhandlers.database import session_factory
+    from services.jobs import scheduler
+    from services.store import pickup
+    c = app_client
+    signup_store(c, "on12@example.com", "online-twelve")
+    _online(monkeypatch, "online-twelve")
+    dal = add(c, "Dal", 100, 2)
+    token, code, _ = _ordered_and_accepted(c, "online-twelve", [(dal["id"], 1)])
+    real = gateway.create_held_transfer
+    monkeypatch.setattr(gateway, "create_held_transfer", lambda *a, **k: (_ for _ in ()).throw(gateway.GatewayError()))
+    _pay(c, token)
+    paid_at = _payment(code)[1].paid_at
+    monkeypatch.setattr(gateway, "create_held_transfer", real)                # Razorpay back before the hour
+    sent = []
+    monkeypatch.setattr("services.auth.email_sender.send_email",
+                        lambda to, subject, body, **k: sent.append(subject) or True)
+    monkeypatch.setattr(scheduler, "_last_alert_check", paid_at + timedelta(minutes=55))
+    scheduler.run_pickup_timers(paid_at + timedelta(minutes=61))
+    assert sent == [] and _payment(code)[1].settlement == "held"
+    with session_factory()() as db:
+        assert pickup.stuck_payout_digest(db, paid_at + timedelta(hours=5)) == "stuck=0"
+    assert sent == []
