@@ -110,6 +110,8 @@ def create_app(database_url: str | None = None) -> FastAPI:
                                        "message": f"Something went wrong on our side (ref {ref}). Please try again."}},
                             status_code=500, headers={"X-Request-Id": ref})
 
+    from services.admin.dispute_router import router as dispute_router
+    from services.admin.router import router as admin_router
     from services.auth.router import router as auth_router
     from services.booking.router import router as public_router
     from services.business.router import router as dashboard_router
@@ -120,7 +122,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
     from wiring.pages import router as pages_router
 
     for r in (auth_router, signup_router, store_dash_router, dashboard_router, public_router, store_public_router,
-              payments_router, reviews_router):
+              payments_router, reviews_router, admin_router, dispute_router):
         app.include_router(r)
 
     app.mount("/static", StaticFiles(directory=FRONTEND_DIR / "static"), name="static")

@@ -16,6 +16,8 @@ Jobs, in order:
 
 Every tick (5 minutes) it also closes pickup orders whose timers ran out (run_pickup_timers); the store
 pages do the same whenever they are opened, so a timer is never more than a few minutes late.
+And every tick it checks UPI deposits the customer marked paid but the owner hasn't answered
+(run_upi_deadlines): a reminder half-way through UPI_OWNER_CONFIRM_HOURS, a CENTRA dispute at the end.
 
 Every run logs job.started / job.finished / job.failed with its counts.
 Switch it off with SCHEDULER_ENABLED=false (tests do, and call run_due_jobs).
@@ -114,6 +116,17 @@ def run_pickup_timers(now: datetime | None = None) -> int:
     return n
 
 
+def run_upi_deadlines(now: datetime | None = None) -> int:
+    """Every tick: services/admin/disputes.sweep_upi_claims. Returns the number of disputes opened."""
+    from services.admin import disputes
+
+    with session_factory()() as db:
+        n = disputes.sweep_upi_claims(db, now or utcnow())
+    if n:
+        log.info("upi deposit deadlines opened %s dispute(s)", n, extra={"event": "job.upi_deadlines", "opened": n})
+    return n
+
+
 async def loop() -> None:
     """Started by the app at startup (wiring/app_runtime.py) when SCHEDULER_ENABLED is on."""
     log.info("daily jobs scheduler on (runs after %02d:00 India time)", RUN_AFTER_HOUR,
@@ -127,4 +140,8 @@ async def loop() -> None:
             await asyncio.to_thread(run_pickup_timers)
         except Exception:  # noqa: BLE001
             log.error("pickup timers tick failed", exc_info=True, extra={"event": "jobs.pickup_timers_failed"})
+        try:
+            await asyncio.to_thread(run_upi_deadlines)
+        except Exception:  # noqa: BLE001
+            log.error("upi deadlines tick failed", exc_info=True, extra={"event": "jobs.upi_deadlines_failed"})
         await asyncio.sleep(CHECK_EVERY_SECONDS)

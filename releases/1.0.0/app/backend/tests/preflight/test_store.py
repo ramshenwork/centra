@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 
-from tests.conftest import last_code
+from tests.conftest import checkout_approved, last_code
 from tests.conftest import test_phone as phone_for
 
 
@@ -44,7 +44,7 @@ def signup_store(client, email: str, slug: str, **kw):
                                                "password": "Passw0rd!", "confirm": "Passw0rd!", "terms": True})
     assert r.status_code == 200, r.text
     assert client.post("/api/signup/verify", json={"email": email, "code": last_code(email)}).status_code == 200
-    r = client.post("/api/signup/checkout", json={"state": store_state(slug, **kw)})
+    r = checkout_approved(client, store_state(slug, **kw))
     assert r.status_code == 200, r.text
     r = client.post("/api/payments/mock-pay", json={"order_id": r.json()["order"]["order_id"]})
     assert r.status_code == 200, r.text
@@ -68,7 +68,7 @@ def test_store_price_unset_blocks_payment(app_client, monkeypatch):
     c.post("/api/signup/start", json={"name": "O", "email": "s0@example.com", "phone": "", "password": "Passw0rd!",
                                       "confirm": "Passw0rd!", "terms": True})
     c.post("/api/signup/verify", json={"email": "s0@example.com", "code": last_code("s0@example.com")})
-    r = c.post("/api/signup/checkout", json={"state": store_state("nostoreprice")})
+    r = checkout_approved(c, store_state("nostoreprice"))
     assert r.status_code == 400 and r.json()["error"]["code"] == "plan_price_unset"
 
 

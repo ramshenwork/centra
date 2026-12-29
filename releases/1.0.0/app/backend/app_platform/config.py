@@ -98,6 +98,12 @@ class Settings:
     pickup_pay_minutes: int = 30         # after acceptance, the customer must pay (UPI / online) within this
     pickup_collect_hours: int = 24       # after acceptance (or payment), the customer must collect within this
     pickup_online_enabled: bool = False  # Razorpay Route pickups: off until keys + the payments decision
+    # CENTRA admin panel (/admin) and plan payments by UPI straight to CENTRA.
+    admin_emails: tuple = ()             # ADMIN_EMAILS, comma-separated; only these accounts can open /admin
+    plan_payment_method: str = "razorpay"  # razorpay | upi (owner pays CENTRA's UPI id, admin confirms)
+    centra_upi_id: str = ""
+    centra_upi_name: str = ""
+    upi_owner_confirm_hours: int = 12    # service UPI deposits: owner must answer a "paid" claim within this
     extra: dict = field(default_factory=dict)
 
     @property
@@ -119,6 +125,9 @@ def _build_settings(env: dict[str, str]) -> Settings:
     payments_mode = get("PAYMENTS_MODE", "razorpay" if is_prod else "mock").lower()
     if is_prod and payments_mode == "mock":
         raise RuntimeError("PAYMENTS_MODE=mock is not allowed in production.")
+    plan_method = get("PLAN_PAYMENT_METHOD", "razorpay").strip().lower()
+    if plan_method not in ("razorpay", "upi"):
+        raise RuntimeError("PLAN_PAYMENT_METHOD must be razorpay or upi.")
     test_otp = get("TEST_OTP_CODE", "").strip()
     if test_otp and not (len(test_otp) == 6 and test_otp.isdigit()):
         raise RuntimeError("TEST_OTP_CODE must be exactly 6 digits (or removed).")
@@ -170,6 +179,11 @@ def _build_settings(env: dict[str, str]) -> Settings:
         pickup_pay_minutes=int(get("PICKUP_PAY_MINUTES", "30")),
         pickup_collect_hours=int(get("PICKUP_COLLECT_HOURS", "24")),
         pickup_online_enabled=_bool(get("PICKUP_ONLINE_ENABLED"), False),
+        admin_emails=tuple(e.strip().lower() for e in get("ADMIN_EMAILS").split(",") if e.strip()),
+        plan_payment_method=plan_method,
+        centra_upi_id=get("CENTRA_UPI_ID").strip(),
+        centra_upi_name=get("CENTRA_UPI_NAME").strip(),
+        upi_owner_confirm_hours=max(1, int(get("UPI_OWNER_CONFIRM_HOURS", "12"))),
     )
 
 

@@ -1,5 +1,5 @@
 """End-to-end API flows against a throwaway database with mock payments."""
-from tests.conftest import future_date, last_code, signup_business, wizard_state
+from tests.conftest import checkout_approved, future_date, last_code, signup_business, wizard_state
 
 
 def _first_service(client, slug):
@@ -21,7 +21,7 @@ def test_draft_business_page_not_live_until_paid(app_client):
     c = app_client
     c.post("/api/signup/start", json={"name": "O", "email": "d@x.com", "password": "Passw0rd!", "confirm": "Passw0rd!", "terms": True})
     c.post("/api/signup/verify", json={"email": "d@x.com", "code": last_code("d@x.com")})
-    r = c.post("/api/signup/checkout", json={"state": wizard_state("draft-shop")})
+    r = checkout_approved(c, wizard_state("draft-shop"))
     assert r.status_code == 200
     assert c.get("/api/public/businesses/draft-shop").status_code == 404
     assert c.get("/api/dashboard/state").status_code == 409  # sign-up not finished

@@ -88,6 +88,10 @@ def activate_subscription(db: Session, p: Payment, now: datetime) -> None:
 
 
 def create_subscription_order(db: Session, biz: Business, owner_user_id: int, q, now: datetime) -> dict:
+    from services.payments import upi_plan
+
+    if upi_plan.enabled():          # PLAN_PAYMENT_METHOD=upi: pay CENTRA's UPI id, the admin confirms
+        return upi_plan.order(db, biz, owner_user_id, q, now)
     sub = Subscription(business_id=biz.id, owner_user_id=owner_user_id, plan=q.plan, billing=q.billing,
                        amount_paise=q.amount_paise, months=q.months, free_months=q.free_months)
     db.add(sub)

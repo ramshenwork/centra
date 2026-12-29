@@ -12,7 +12,8 @@ PUT  /api/signup/draft            save wizard progress
 POST /api/signup/logo             PNG upload
 POST /api/signup/phone/send       business phone -> WhatsApp code
 POST /api/signup/phone/verify     WhatsApp code -> business phone verified
-POST /api/signup/checkout         validate + save everything, create Razorpay order
+POST /api/signup/submit           validate + save everything, send to CENTRA for approval
+POST /api/signup/checkout         (approved businesses only) create the plan payment order
 """
 from __future__ import annotations
 
@@ -35,6 +36,8 @@ from services.auth.sessions import create_session, optional_user
 from services.business.access import Ctx, draft_ctx
 from services.payments import pricing
 from services.payments.service import create_subscription_order
+from services.admin import approval
+from services.payments import upi_plan
 from services.signup.service import apply_wizard, catalog, check_slug, validate_wizard
 from services.storage.logos import save_logo
 
@@ -179,6 +182,8 @@ def get_draft(ctx: Ctx = Depends(draft_ctx)):
         "phone": {"number": biz.phone, "verified": bool(biz.phone_verified_at),
                   "required": get_settings().phone_verify_required},
         "logo_url": biz.logo_url,
+        "approval": {"state": "approved" if approval.is_approved(biz) else biz.approval, "note": biz.approval_note},
+        "plan_payment_checking": upi_plan.checking(ctx.db, biz.id) is not None,
         "redirect": "/dashboard" if biz.status != "draft" else None,
     }
 
@@ -218,6 +223,27 @@ def phone_confirm(body: PhoneIn, request: Request, ctx: Ctx = Depends(draft_ctx)
     return {"ok": True, "phone": phone, "verified": True}
 
 
+@router.post("/submit")
+def submit(body: CheckoutIn, request: Request, ctx: Ctx = Depends(draft_ctx)):
+    """Saves the finished wizard and sends the business to CENTRA for approval (services/admin/approval.py).
+    Submitting again with unchanged checked details keeps the current state (pending / approved)."""
+    limit_ip(request, "signup-submit", 20, 600)
+    db, biz = ctx.db, ctx.business
+    if biz.status != "draft":
+        raise conflict("This business is already active.", redirect="/dashboard")
+    clean = validate_wizard(db, biz, body.state)
+    phone_verify.enforce(db, biz, clean["business"]["phone"])
+    changed = approval.changed_fields(biz, clean["business"])
+    apply_wizard(db, biz, clean)
+    state = dict(body.state)
+    state.pop("owner", None)
+    biz.signup_draft = {"step": 5, "state": state}
+    if biz.approval in ("", "rejected") or (changed and biz.approval == "approved"):
+        approval.mark_pending(db, biz, utcnow())
+    db.commit()
+    return {"ok": True, "approval": biz.approval}
+
+
 @router.post("/checkout")
 def checkout(body: CheckoutIn, request: Request, ctx: Ctx = Depends(draft_ctx)):
     limit_ip(request, "signup-checkout", 20, 600)
@@ -226,7 +252,19 @@ def checkout(body: CheckoutIn, request: Request, ctx: Ctx = Depends(draft_ctx)):
         raise conflict("This business is already active. Renew from the dashboard.", redirect="/dashboard")
     clean = validate_wizard(db, biz, body.state)
     phone_verify.enforce(db, biz, clean["business"]["phone"])  # one number per business; verified if required
+    if not approval.is_approved(biz):
+        raise conflict("CENTRA needs to approve your business before you can pay.", code="approval_required",
+                       approval=biz.approval, note=biz.approval_note)
+    changed = approval.changed_fields(biz, clean["business"])
     apply_wizard(db, biz, clean)
+    if changed:                       # a checked detail changed after approval: back to the queue
+        approval.mark_pending(db, biz, utcnow())
+        state = dict(body.state)
+        state.pop("owner", None)
+        biz.signup_draft = {"step": 5, "state": state}
+        db.commit()
+        raise conflict("You changed details CENTRA had checked, so your business needs approval again.",
+                       code="approval_required", approval=biz.approval, note="", changed=changed)
     q = pricing.quote(db, ctx.user.id, clean["plan"], clean["billing"])
     order = create_subscription_order(db, biz, ctx.user.id, q, utcnow())
     state = dict(body.state)

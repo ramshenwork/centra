@@ -4,6 +4,7 @@ services/payments/router.py
 POST /api/payments/verify      browser hands back Razorpay checkout result (verified server-side)
 POST /api/payments/webhook     Razorpay server-to-server events (signature checked)
 POST /api/payments/mock-pay    development only: completes a mock order
+POST /api/payments/upi-claim   plan paid by UPI to CENTRA: the owner gives the 12-digit UPI reference
 """
 from __future__ import annotations
 
@@ -17,7 +18,8 @@ from app_platform.config import get_settings
 from app_platform.errors import AppError, not_found
 from dbhandlers.database import get_db, utcnow
 from middlewares.rate_limit import limit_ip
-from services.payments import gateway
+from services.business.access import Ctx, draft_ctx
+from services.payments import gateway, upi_plan
 from services.payments.service import handle_webhook, mark_paid, verify_and_mark
 
 router = APIRouter(prefix="/api/payments", tags=["payments"])
@@ -31,6 +33,11 @@ class VerifyIn(BaseModel):
 
 class MockIn(BaseModel):
     order_id: str
+
+
+class UpiClaimIn(BaseModel):
+    order_id: str
+    ref: str = ""
 
 
 @router.post("/verify")
@@ -63,3 +70,11 @@ def mock_pay(body: MockIn, db: Session = Depends(get_db)):
     result = mark_paid(db, body.order_id, "pay_mock_" + body.order_id[-8:], utcnow())
     db.commit()
     return {"ok": True, **result}
+
+
+@router.post("/upi-claim")
+def upi_claim(body: UpiClaimIn, request: Request, ctx: Ctx = Depends(draft_ctx)):
+    limit_ip(request, "plan-upi-claim", 20, 600)
+    result = upi_plan.claim(ctx.db, ctx.business, body.order_id, body.ref, utcnow())
+    ctx.db.commit()
+    return {"ok": True, "pending": result["status"] != "paid", **result}

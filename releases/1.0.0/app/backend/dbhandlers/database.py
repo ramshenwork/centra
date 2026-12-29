@@ -99,6 +99,15 @@ ADDED_COLUMNS = [
     ("businesses", "kind", {"postgresql": "VARCHAR(10) NOT NULL DEFAULT 'service'", "sqlite": "VARCHAR(10) NOT NULL DEFAULT 'service'"}),
     ("businesses", "pickup_payment", {"postgresql": "VARCHAR(10) NOT NULL DEFAULT 'shop'", "sqlite": "VARCHAR(10) NOT NULL DEFAULT 'shop'"}),
     ("payments", "pickup_order_id", {"postgresql": "INTEGER NULL REFERENCES pickup_orders(id) ON DELETE SET NULL", "sqlite": "INTEGER NULL"}),
+    ("businesses", "approval", {"postgresql": "VARCHAR(12) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(12) NOT NULL DEFAULT ''"}),
+    ("businesses", "approval_note", {"postgresql": "VARCHAR(255) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(255) NOT NULL DEFAULT ''"}),
+    ("businesses", "approval_at", {"postgresql": "TIMESTAMP NULL", "sqlite": "DATETIME NULL"}),
+    ("businesses", "strikes", {"postgresql": "INTEGER NOT NULL DEFAULT 0", "sqlite": "INTEGER NOT NULL DEFAULT 0"}),
+    ("payments", "method", {"postgresql": "VARCHAR(10) NOT NULL DEFAULT ''", "sqlite": "VARCHAR(10) NOT NULL DEFAULT ''"}),
+    ("payments", "claimed_at", {"postgresql": "TIMESTAMP NULL", "sqlite": "DATETIME NULL"}),
+    ("sessions", "admin_verified_at", {"postgresql": "TIMESTAMP NULL", "sqlite": "DATETIME NULL"}),
+    ("bookings", "upi_claimed_at", {"postgresql": "TIMESTAMP NULL", "sqlite": "DATETIME NULL"}),
+    ("bookings", "upi_reminder_sent", {"postgresql": "BOOLEAN NOT NULL DEFAULT FALSE", "sqlite": "BOOLEAN NOT NULL DEFAULT 0"}),
 ]
 
 

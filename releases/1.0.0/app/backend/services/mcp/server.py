@@ -84,10 +84,10 @@ Then:
    create_booking's `note`.
 4. create_booking. Tell the user the booking code and give them the manage link (view, reschedule or cancel).
    If a deposit is required, follow the result's next_step exactly. There are two kinds:
-   - "centra": a share of the bill (get_business deposit.percent) paid online to CENTRA. The user opens the manage link within 10 minutes and pays
+   - "centra": a share of the bill (get_business deposit.percent) paid online to CENTRA. The user opens the manage link within {HOLD} minutes and pays
      there (UPI, card, netbanking). After paying they get a 4-digit check-in PIN to tell the business on arrival.
    - "upi": paid by UPI straight to the business: give the user the UPI details from the result (upi_link opens
-     PhonePe / Google Pay / CRED on a phone), tell them the slot is held for 10 minutes, and that after paying
+     PhonePe / Google Pay / CRED on a phone), tell them the slot is held for {HOLD} minutes, and that after paying
      they must open the manage link and tap "I've paid". The business then confirms the booking.
 Offers: some businesses give a percent off the whole bill for appointments that START in a quiet-hour window.
 check_availability marks those times with offer_percent; mention the offer when suggesting times.
@@ -418,7 +418,8 @@ def _pickup_result(db, biz: Business, o, token: str) -> dict:
 
 
 def build_server() -> MCPServer:
-    mcp = MCPServer(name="CENTRA", title="CENTRA bookings and pickup", version="1.0.0", instructions=INSTRUCTIONS,
+    instructions = INSTRUCTIONS.replace("{HOLD}", str(get_settings().booking_hold_minutes))  # BOOKING_HOLD_MINUTES
+    mcp = MCPServer(name="CENTRA", title="CENTRA bookings and pickup", version="1.0.0", instructions=instructions,
                     website_url=get_settings().base_url)
 
     @mcp.tool(description="Find bookable CENTRA businesses NEAR the customer. `area` is REQUIRED: the customer's "
@@ -627,7 +628,7 @@ def build_server() -> MCPServer:
             result["deposit_due_inr"] = payment["amount"] / 100
             result["deposit_kind"] = "centra"
             result["next_step"] = (f"Pay ₹{payment['amount'] / 100:,.2f} now ({payment['percent']}%) to CENTRA to hold "
-                                   f"the slot: the customer opens the manage link within 10 minutes and pays there. "
+                                   f"the slot: the customer opens the manage link within {s.booking_hold_minutes} minutes and pays there. "
                                    f"It goes to {biz.name} when they arrive and tell the business their check-in PIN "
                                    "(shown on the manage page and in the confirmation email after paying). Full refund "
                                    f"if they cancel at least {payment['late_cancel_minutes']} minutes before, or if "
@@ -638,7 +639,7 @@ def build_server() -> MCPServer:
             result["deposit_upi"] = {"upi_id": payment["upi_id"], "payee": payment["payee"],
                                      "note": payment["note"], "upi_link": payment["upi_link"]}
             result["next_step"] = (f"A deposit of ₹{payment['amount'] / 100:,.2f} is required, paid by UPI straight to "
-                                   f"{payment['payee']} ({payment['upi_id']}). The slot is held for 10 minutes. The "
+                                   f"{payment['payee']} ({payment['upi_id']}). The slot is held for {s.booking_hold_minutes} minutes. The "
                                    "customer pays in any UPI app (upi_link opens it on a phone), then opens the "
                                    "manage link and taps \"I've paid\". The business confirms once the money "
                                    "arrives; until then the booking is not confirmed.")

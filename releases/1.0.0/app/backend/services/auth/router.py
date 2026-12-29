@@ -63,6 +63,10 @@ def _locked_error(user: User) -> AppError:
 
 
 def _landing_for(db: Session, user: User) -> str:
+    from services.admin.auth import is_admin_email
+
+    if is_admin_email(user.email):
+        return "/admin"
     biz = business_for_user(db, user)
     return "/dashboard" if biz and biz.status != "draft" else "/signup"
 

@@ -1,7 +1,7 @@
 """Business phone: WhatsApp code verification and one phone number per business."""
 import pytest
 
-from tests.conftest import future_date, last_code, wizard_state  # noqa: F401
+from tests.conftest import checkout_approved, future_date, last_code, wizard_state  # noqa: F401
 
 
 def _wa_code(phone):
@@ -19,7 +19,7 @@ def _start(c, email):
 
 
 def _checkout(c, slug, phone):
-    return c.post("/api/signup/checkout", json={"state": wizard_state(slug, phone=phone)})
+    return checkout_approved(c, wizard_state(slug, phone=phone))
 
 
 @pytest.fixture()

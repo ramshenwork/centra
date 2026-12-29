@@ -43,6 +43,8 @@ class SessionToken(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
+    # CENTRA admin only: when this session passed the admin one-time code (services/admin/auth.py).
+    admin_verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -113,6 +115,12 @@ class Business(Base):
     # Stores only: how pickup orders are paid. "shop" (at the counter) | "upi" (store's UPI id, owner confirms)
     # | "centra" (online through Razorpay Route, held until the pickup code is scanned).
     pickup_payment: Mapped[str] = mapped_column(String(10), default="shop")
+    # CENTRA approval before the plan can be paid. "" = older row (treated as approved once it is no longer a
+    # draft; see services/admin/approval.py) | pending | approved | rejected
+    approval: Mapped[str] = mapped_column(String(12), default="")
+    approval_note: Mapped[str] = mapped_column(String(255), default="")   # the reason shown when rejected
+    approval_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    strikes: Mapped[int] = mapped_column(Integer, default=0)              # given by the CENTRA admin by hand
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -222,6 +230,9 @@ class Booking(Base):
     deposit_paise: Mapped[int] = mapped_column(Integer, default=0)
     deposit_status: Mapped[str] = mapped_column(String(20), default="not_required")
     upi_ref: Mapped[str] = mapped_column(String(40), default="")  # UPI reference the customer gave when claiming payment
+    # UPI deposits: when the customer said "I've paid" (the owner's answer deadline counts from here).
+    upi_claimed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    upi_reminder_sent: Mapped[bool] = mapped_column(Boolean, default=False)
     hold_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     refund_window_hours: Mapped[int] = mapped_column(Integer, default=24)  # snapshot at booking time
     note: Mapped[str] = mapped_column(String(500), default="")
@@ -294,6 +305,10 @@ class Payment(Base):
     fee_paise: Mapped[int] = mapped_column(Integer, default=0)   # Razorpay's fee on the payment (incl. GST)
     # "" | transfer_pending | held | release_pending | released | keep_pending | kept_by_centra | refunded
     settlement: Mapped[str] = mapped_column(String(20), default="")
+    # Plan payments: "" (Razorpay) | "upi" (paid to CENTRA's UPI id, confirmed by the admin). For "upi",
+    # payment_id holds the 12-digit UPI reference the owner gave, and claimed_at when they gave it.
+    method: Mapped[str] = mapped_column(String(10), default="")
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -469,3 +484,35 @@ class PickupItem(Base):
     qty_requested: Mapped[int] = mapped_column(Integer, default=1)
     qty_accepted: Mapped[int] = mapped_column(Integer, default=0)
     qty_collected: Mapped[int] = mapped_column(Integer, default=0)
+
+
+# ---------------------------------------------------------------- CENTRA admin
+class AdminAction(Base):
+    """Every action taken in the CENTRA admin panel. Rows are only ever added."""
+    __tablename__ = "admin_actions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    admin_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    action: Mapped[str] = mapped_column(String(40))        # approve | reject | plan_received | plan_not_received | ...
+    business_id: Mapped[int | None] = mapped_column(ForeignKey("businesses.id", ondelete="SET NULL"),
+                                                    nullable=True, index=True)
+    target_type: Mapped[str] = mapped_column(String(20), default="")   # business | payment | dispute
+    target_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    note: Mapped[str] = mapped_column(String(500), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Dispute(Base):
+    """A problem with a booking raised by the customer, the business, or the system (an owner who never
+    answered a UPI deposit). CENTRA reads both sides and records a decision; it never moves money."""
+    __tablename__ = "disputes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"), index=True)
+    booking_id: Mapped[int | None] = mapped_column(ForeignKey("bookings.id", ondelete="SET NULL"),
+                                                   nullable=True, index=True)
+    raised_by: Mapped[str] = mapped_column(String(10))     # customer | business | system
+    reason: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(10), default="open")   # open | resolved
+    decision: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    resolved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)

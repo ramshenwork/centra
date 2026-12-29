@@ -80,10 +80,30 @@ def signup_business(client, email: str, slug: str, **kw) -> None:  # kw -> wizar
     assert r.status_code == 200, r.text
     r = client.post("/api/signup/verify", json={"email": email, "code": last_code(email)})
     assert r.status_code == 200, r.text
-    r = client.post("/api/signup/checkout", json={"state": wizard_state(slug, **kw)})
+    r = checkout_approved(client, wizard_state(slug, **kw))
     assert r.status_code == 200, r.text
     r = client.post("/api/payments/mock-pay", json={"order_id": r.json()["order"]["order_id"]})
     assert r.status_code == 200, r.text
+
+
+def approve_slug(slug: str) -> None:
+    """Stands in for the CENTRA admin pressing Approve (tests of the admin panel do it through the API)."""
+    from sqlalchemy import update
+
+    from dbhandlers.database import session_factory
+    from dbhandlers.models import Business
+    with session_factory()() as db:
+        db.execute(update(Business).where(Business.slug == slug).values(approval="approved"))
+        db.commit()
+
+
+def checkout_approved(client, state: dict):
+    """Submit the wizard for approval, approve it, then check out. Returns the failing response if submit fails."""
+    r = client.post("/api/signup/submit", json={"state": state})
+    if r.status_code != 200:
+        return r
+    approve_slug(state["business"]["slug"])
+    return client.post("/api/signup/checkout", json={"state": state})
 
 
 def future_date(days: int = 3):

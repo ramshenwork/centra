@@ -56,6 +56,10 @@ def ready(db: Session = Depends(get_db)):
 @router.get("/")
 def signin_page(db: Session = Depends(get_db), user: User | None = Depends(optional_user)):
     if user is not None:
+        from services.admin.auth import is_admin_email
+
+        if is_admin_email(user.email):
+            return RedirectResponse("/admin", status_code=303)
         biz = business_for_user(db, user)
         return RedirectResponse("/dashboard" if biz and biz.status != "draft" else "/signup", status_code=303)
     return page("signin.html")
@@ -95,6 +99,15 @@ def dashboard_page(db: Session = Depends(get_db), user: User | None = Depends(op
     if biz is None or biz.status == "draft":
         return RedirectResponse("/signup", status_code=303)
     return page("management.html")
+
+
+@router.get("/admin")
+def admin_page():
+    """The CENTRA admin panel. The page is public HTML; every API behind it checks ADMIN_EMAILS + the code."""
+    resp = page("admin.html")
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["X-Robots-Tag"] = "noindex"
+    return resp
 
 
 @router.get("/manage")

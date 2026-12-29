@@ -82,6 +82,7 @@ def otp_email(code: str, purpose: str) -> tuple[str, str]:
         "signup": "verify your email for CENTRA",
         "reset": "reset your CENTRA password",
         "manage_booking": "open your booking",
+        "admin": "open the CENTRA admin panel",
     }.get(purpose, "continue")
     subject = f"Your CENTRA code: {code}"
     body = (

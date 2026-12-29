@@ -1,5 +1,5 @@
 """Mandatory street address: wizard checkout and dashboard profile."""
-from tests.conftest import last_code, signup_business, wizard_state
+from tests.conftest import checkout_approved, last_code, signup_business, wizard_state
 
 
 def _verified_owner(c, email):
@@ -19,7 +19,7 @@ def test_checkout_requires_street_address(app_client):
         r = c.post("/api/signup/checkout", json={"state": st})
         assert r.status_code == 400 and "street address" in r.json()["error"]["message"].lower()
     st["business"]["address"] = "12 MG Road"
-    assert c.post("/api/signup/checkout", json={"state": st}).status_code == 200
+    assert checkout_approved(c, st).status_code == 200
 
 
 def test_profile_requires_street_address(app_client):

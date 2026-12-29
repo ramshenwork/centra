@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>CENTRA admin</title>
+<style>
+:root{--ink:#2c2b22;--muted:#6b6656;--olive:#59652e;--line:#ddd2bf;--paper:#fffaf1;--bg:#f5eee2;--danger:#a94c3f;--good:#3f7a4f;--chip:#e8e8d5}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+.shell{max-width:1100px;margin:0 auto;padding:18px 16px 48px}header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.brand{letter-spacing:.22em;font-family:Georgia,serif;font-size:20px}.brand small{letter-spacing:0;font-family:Inter,sans-serif;font-size:11px;color:var(--muted);margin-left:8px}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}nav button{border:1px solid var(--line);background:transparent;border-radius:999px;padding:8px 14px;font-weight:700;font-size:12px;color:var(--muted);cursor:pointer}
+nav button.on{background:var(--olive);border-color:var(--olive);color:#fff}.badge{display:inline-block;min-width:18px;padding:0 6px;border-radius:999px;background:var(--danger);color:#fff;font-size:10px;margin-left:5px}
+.panel{background:var(--paper);border:1px solid #fffdf8;border-radius:18px;padding:18px;box-shadow:0 8px 30px #2c2b2210;margin-bottom:14px}
+h1,h2{font-family:Georgia,serif;font-weight:500;margin:0 0 10px}h1{font-size:26px}h2{font-size:20px}.muted{color:var(--muted)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}.stat{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px}.stat b{font-size:26px;display:block}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid #eadfcd;vertical-align:top}th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.tablewrap{overflow-x:auto}.chip{display:inline-block;background:var(--chip);border-radius:999px;padding:2px 9px;font-size:11px;font-weight:700}.chip.bad{background:#f3dcd7;color:var(--danger)}.chip.ok{background:#dcebdc;color:var(--good)}
+.btn{border-radius:999px;border:1px solid transparent;padding:8px 14px;font-weight:700;font-size:12px;cursor:pointer;background:var(--olive);color:#fff}.btn.sec{background:transparent;border-color:var(--line);color:var(--ink)}.btn.danger{background:var(--danger)}.btn:disabled{opacity:.5;cursor:not-allowed}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}select,input,textarea{border:1px solid var(--line);border-radius:10px;padding:9px 11px;background:#fff;font:inherit}textarea{width:100%;min-height:80px}
+.kv{display:grid;grid-template-columns:170px 1fr;gap:4px 12px;font-size:13px}.kv div:nth-child(odd){color:var(--muted)}
+.backdrop{position:fixed;inset:0;background:#24241966;display:grid;place-items:center;padding:14px;z-index:20}.modal{width:min(100%,720px);max-height:92vh;overflow:auto;background:var(--paper);border-radius:18px;padding:20px}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#303322;color:#fffaf1;border-radius:999px;padding:11px 18px;font-size:12px;z-index:30;max-width:90%}
+.center{max-width:380px;margin:60px auto;text-align:center}.err{color:var(--danger);font-size:12px;min-height:18px}
+@media(max-width:600px){.kv{grid-template-columns:1fr}.kv div:nth-child(odd){margin-top:6px}th:nth-child(n+5),td:nth-child(n+5){display:none}}
+</style>
+</head>
+<body>
+<div class="shell" id="app"><div class="center muted">Loading…</div></div>
+<div id="modalRoot"></div><div id="toastRoot"></div>
+<script src="/static/scripts/api.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const when=iso=>iso?new Date(iso).toLocaleString("en-IN",{dateStyle:"medium",timeStyle:"short"}):"—";
+const inr=n=>Number(n||0).toLocaleString("en-IN",{style:"currency",currency:"INR"});
+const st={tab:"overview",filter:"pending",dstatus:"open",ov:null};
+function toast(m){$("#toastRoot").innerHTML=`<div class="toast" role="status">${esc(m)}</div>`;setTimeout(()=>$("#toastRoot").innerHTML="",3200)}
+function closeModal(){$("#modalRoot").innerHTML=""}
+function modal(html){$("#modalRoot").innerHTML=`<div class="backdrop" data-close="1"><div class="modal" role="dialog" aria-modal="true">${html}<div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn sec" data-close="1">Close</button></div></div></div>`}
+document.addEventListener("click",e=>{if(e.target.dataset&&e.target.dataset.close)closeModal()});
+const chip=v=>{const bad=["rejected","suspended","failed","open"].includes(v),ok=["approved","active","paid","resolved"].includes(v);return `<span class="chip ${bad?"bad":ok?"ok":""}">${esc(String(v).replace(/_/g," "))}</span>`};
+
+// ---------------------------------------------------------------- sign-in gate
+async function boot(){let me;
+ try{me=await Centra.get("/api/admin/me")}catch(e){$("#app").innerHTML=`<div class="center"><h1>Not available</h1><p class="muted">Sign in with a CENTRA admin account first.</p><a class="btn" href="/">Sign in</a></div>`;return}
+ if(!me.verified)return codeScreen(me);
+ shell(me);go(st.tab)}
+function codeScreen(me){$("#app").innerHTML=`<div class="center panel"><h1>Admin check</h1><p class="muted">We'll email a one-time code to <b>${esc(me.email)}</b>.</p>
+ <div class="row" style="justify-content:center;margin:12px 0"><button class="btn" id="send">Send code</button></div>
+ <div class="row" style="justify-content:center"><input id="code" inputmode="numeric" maxlength="6" placeholder="6-digit code" style="width:150px"><button class="btn" id="verify">Open panel</button></div>
+ <div class="err" id="err"></div><p><button class="btn sec" onclick="Centra.signOut()">Sign out</button></p></div>`;
+ $("#send").onclick=async()=>{try{await Centra.post("/api/admin/code/send");toast("Code sent")}catch(e){$("#err").textContent=e.message}};
+ $("#verify").onclick=async()=>{try{await Centra.post("/api/admin/code/verify",{code:$("#code").value.trim()});boot()}catch(e){$("#err").textContent=e.message}}}
+function shell(me){$("#app").innerHTML=`<header><div class="brand">CENTRA<small>admin · ${esc(me.email)}</small></div><button class="btn sec" onclick="Centra.signOut()">Sign out</button></header>
+ <nav id="nav">${[["overview","Overview"],["approvals","Approvals"],["businesses","Businesses"],["payments","Plan payments"],["disputes","Disputes"],["log","Action log"]].map(([k,l])=>`<button data-tab="${k}">${l}<span id="b-${k}"></span></button>`).join("")}</nav><main id="main"></main>`;
+ $("#nav").onclick=e=>{const b=e.target.closest("button");if(b&&b.dataset.tab)go(b.dataset.tab)}}
+async function badges(){try{const o=await Centra.get("/api/admin/overview");st.ov=o;const set=(k,n)=>{const el=$("#b-"+k);if(el)el.innerHTML=n?`<span class="badge">${n}</span>`:""};set("approvals",o.pendingApprovals);set("payments",o.planPaymentsToCheck);set("disputes",o.openDisputes)}catch(e){}}
+async function go(tab){st.tab=tab;document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("on",b.dataset.tab===tab));$("#main").innerHTML=`<div class="panel muted">Loading…</div>`;
+ try{await ({overview,approvals,businesses,payments,disputes,log})[tab]()}catch(e){if(e.code==="admin_code_required")return boot();$("#main").innerHTML=`<div class="panel err">${esc(e.message)}</div>`}badges()}
+
+// ---------------------------------------------------------------- screens
+async function overview(){const o=await Centra.get("/api/admin/overview");
+ $("#main").innerHTML=`<div class="panel"><h1>Overview</h1><div class="stats">${[["Waiting for approval",o.pendingApprovals,"approvals"],["Plan payments to check",o.planPaymentsToCheck,"payments"],["Open disputes",o.openDisputes,"disputes"],["Live businesses",o.activeBusinesses,"businesses"],["Suspended",o.suspendedBusinesses,"businesses"]].map(([l,n,t])=>`<button class="stat" style="text-align:left;cursor:pointer" data-go="${t}"><span class="muted">${l}</span><b>${n}</b></button>`).join("")}</div></div>`;
+ $("#main").onclick=e=>{const b=e.target.closest("[data-go]");if(b)go(b.dataset.go)}}
+function bizTable(rows){if(!rows.length)return `<p class="muted">Nothing here.</p>`;
+ return `<div class="tablewrap"><table><thead><tr><th>Business</th><th>Owner</th><th>Approval</th><th>Status</th><th>Plan until</th><th>Strikes</th><th>Signed up</th></tr></thead><tbody>${rows.map(b=>`<tr><td><a href="#" data-biz="${b.id}"><b>${esc(b.name||"(no name yet)")}</b></a><br><span class="muted">${esc(b.type)} · ${esc(b.kind)} · ${esc(b.city)}</span></td><td>${esc(b.owner)}<br><span class="muted">${esc(b.ownerEmail)}</span></td><td>${chip(b.approval)}</td><td>${chip(b.status)}</td><td>${when(b.planActiveUntil)}</td><td>${b.strikes}${b.openDisputes?` · <span class="chip bad">${b.openDisputes} dispute${b.openDisputes>1?"s":""}</span>`:""}</td><td>${when(b.createdAt)}</td></tr>`).join("")}</tbody></table></div>`}
+function bindBiz(){$("#main").onclick=e=>{const a=e.target.closest("[data-biz]");if(a){e.preventDefault();openBiz(+a.dataset.biz)}}}
+async function approvals(){const r=await Centra.get("/api/admin/businesses?filter=pending");
+ $("#main").innerHTML=`<div class="panel"><h1>Waiting for approval</h1><p class="muted">Basic checks: the name, address, phone and UPI ID look real, and the refund policy is clear. Call the owner if anything looks off.</p>${bizTable(r.businesses)}</div>`;bindBiz()}
+async function businesses(){const r=await Centra.get("/api/admin/businesses?filter="+encodeURIComponent(st.filter));
+ $("#main").innerHTML=`<div class="panel"><div class="row" style="justify-content:space-between"><h1>Businesses</h1><select id="flt">${["pending","approved","rejected","active","suspended","draft","all"].map(f=>`<option ${f===st.filter?"selected":""}>${f}</option>`).join("")}</select></div>${bizTable(r.businesses)}</div>`;
+ $("#flt").onchange=e=>{st.filter=e.target.value;go("businesses")};bindBiz()}
+async function openBiz(id){const b=await Centra.get("/api/admin/businesses/"+id);
+ const kv=[["Owner",`${esc(b.owner)} · ${esc(b.ownerEmail)}${b.ownerPhone?" · "+esc(b.ownerPhone):""}`],["Type",`${esc(b.category)} · ${esc(b.type)} (${esc(b.kind)})`],["Address",esc(b.address)],["City / areas",`${esc(b.city)} · ${esc((b.areas||[]).join(", "))}`],["Phone",`${esc(b.phone)} ${b.phoneVerified?chip("verified"):""}`],["WhatsApp",esc(b.whatsapp||"—")],["Page link",esc(b.slug?"/"+b.slug:"—")],["UPI ID",b.upiId?`${esc(b.upiId)} · ${esc(b.upiName)}`:"—"],
+  ...(b.kind==="product"?[["Pickup payment",esc(b.pickupPayment)]]:[["UPI deposits",b.depositsEnabled?`${b.depositPercent}% · full refund if cancelled ${b.refundWindowHours} h before`:"off"]]),
+  ["Approval",`${chip(b.approval)} ${b.approvalNote?esc(b.approvalNote):""}`],["Status",chip(b.status)],["Plan",`${esc(b.plan)} · until ${when(b.planActiveUntil)}`],["Strikes",b.strikes],["Signed up",when(b.createdAt)]];
+ const acts=[];if(b.approval==="pending"&&b.status==="draft")acts.push(`<button class="btn" data-a="approve">Approve</button><button class="btn danger" data-a="reject">Reject…</button>`);
+ acts.push(`<button class="btn sec" data-a="strike1">Add strike</button>`);if(b.strikes>0)acts.push(`<button class="btn sec" data-a="strike-1">Remove strike</button>`);
+ if(b.status==="active")acts.push(`<button class="btn danger" data-a="suspend">Suspend…</button>`);if(b.status==="suspended")acts.push(`<button class="btn" data-a="unsuspend">Unsuspend</button>`);
+ modal(`<h2>${esc(b.name||"(no name yet)")}</h2><div class="kv">${kv.map(([k,v])=>`<div>${k}</div><div>${v}</div>`).join("")}</div>
+  <div class="row" style="margin-top:14px">${acts.join("")}</div>
+  <h2 style="margin-top:18px">Disputes</h2>${b.disputes.length?b.disputes.map(d=>`<p>${chip(d.status)} <b>${esc(d.raisedBy)}</b> · ${when(d.createdAt)} · booking ${esc(d.booking?d.booking.code:"—")}<br>${esc(d.reason)}${d.decision?`<br><i>Decision: ${esc(d.decision)}</i>`:""}</p>`).join(""):`<p class="muted">None.</p>`}
+  <h2>History</h2>${b.actions.length?`<table><tbody>${b.actions.map(a=>`<tr><td>${when(a.at)}</td><td>${esc(a.action)}</td><td>${esc(a.note)}</td></tr>`).join("")}</tbody></table>`:`<p class="muted">No admin actions yet.</p>`}`);
+ $("#modalRoot .modal").onclick=async e=>{const a=e.target.dataset.a;if(!a)return;let url,body={};
+  if(a==="approve"){if(!confirm(`Approve ${b.name}? The owner will be emailed and can pay for their plan.`))return;url="approve"}
+  else if(a==="reject"){const n=prompt("Reason the owner will see:");if(!n||!n.trim())return;url="reject";body={note:n}}
+  else if(a==="strike1"||a==="strike-1"){const n=prompt(a==="strike1"?"Why are you adding a strike?":"Why are you removing a strike?")||"";url="strike";body={delta:a==="strike1"?1:-1,note:n}}
+  else if(a==="suspend"){const n=prompt("Reason (sent to the owner). The page is hidden from customers; existing bookings and orders stay.");if(n===null)return;url="suspend";body={note:n}}
+  else if(a==="unsuspend"){if(!confirm("Make this business visible to customers again?"))return;url="unsuspend"}
+  try{await Centra.post(`/api/admin/businesses/${id}/${url}`,body);toast("Done");closeModal();go(st.tab)}catch(err){toast(err.message)}}}
+async function payments(){const r=await Centra.get("/api/admin/plan-payments");
+ const row=(p,act)=>`<tr><td><a href="#" data-biz="${p.businessId}"><b>${esc(p.business)}</b></a><br><span class="muted">${p.renewal?"renewal":"first payment"}</span></td><td><b>${inr(p.amount)}</b></td><td><code>${esc(p.ref||"—")}</code></td><td>${act?when(p.claimedAt):chip(p.status)}</td><td>${act?`<div class="row"><button class="btn" data-pay="${p.id}" data-a="received">Received</button><button class="btn danger" data-pay="${p.id}" data-a="not-received">Not received</button></div>`:when(p.paidAt||p.createdAt)}</td></tr>`;
+ $("#main").innerHTML=`<div class="panel"><h1>Plan payments to check</h1><p class="muted">Find each amount and UPI reference in CENTRA's bank account before pressing Received. CENTRA can't see UPI payments itself.</p>
+  ${r.toCheck.length?`<div class="tablewrap"><table><thead><tr><th>Business</th><th>Amount</th><th>UPI ref</th><th>Claimed</th><th></th></tr></thead><tbody>${r.toCheck.map(p=>row(p,true)).join("")}</tbody></table></div>`:`<p class="muted">Nothing to check.</p>`}</div>
+  <div class="panel"><h2>Recent</h2>${r.recent.length?`<div class="tablewrap"><table><thead><tr><th>Business</th><th>Amount</th><th>UPI ref</th><th>Result</th><th>When</th></tr></thead><tbody>${r.recent.map(p=>row(p,false)).join("")}</tbody></table></div>`:`<p class="muted">None yet.</p>`}</div>`;
+ $("#main").onclick=async e=>{const z=e.target.closest("[data-biz]");if(z){e.preventDefault();return openBiz(+z.dataset.biz)}
+  const b=e.target.closest("[data-pay]");if(!b)return;const a=b.dataset.a;let body={};
+  if(a==="received"&&!confirm("You found this exact amount and UPI reference in CENTRA's bank account? The plan turns on now."))return;
+  if(a==="not-received"){const n=prompt("Note for the log (optional). The owner is emailed that the payment wasn't found.");if(n===null)return;body={note:n}}
+  try{await Centra.post(`/api/admin/plan-payments/${b.dataset.pay}/${a}`,body);toast("Done");go("payments")}catch(err){toast(err.message)}}}
+async function disputes(){const r=await Centra.get("/api/admin/disputes?status="+st.dstatus);
+ $("#main").innerHTML=`<div class="panel"><div class="row" style="justify-content:space-between"><h1>Disputes</h1><select id="dst">${["open","resolved","all"].map(f=>`<option ${f===st.dstatus?"selected":""}>${f}</option>`).join("")}</select></div>
+  <p class="muted">Placeholder promise shown to customers and shops: CENTRA replies within 48 hours. CENTRA doesn't move money: contact both sides, record the decision, and use strikes or suspension if a shop won't follow it.</p>
+  ${r.disputes.length?r.disputes.map(d=>{const k=d.booking;return `<div class="panel" style="background:#fff"><div class="row" style="justify-content:space-between"><div>${chip(d.status)} <b>${esc(d.business)}</b> · raised by <b>${esc(d.raisedBy)}</b> · ${when(d.createdAt)}</div><a href="#" data-biz="${d.businessId}">Business</a></div>
+   <p>${esc(d.reason)}</p>${k?`<div class="kv"><div>Booking</div><div>${esc(k.code)} · ${chip(k.status)} · ${when(k.start)}</div><div>Customer</div><div>${esc(k.customer)} · ${esc(k.customerPhone)} · ${esc(k.customerEmail)}</div><div>Shop phone</div><div>${esc(d.businessPhone)}</div><div>Bill / deposit</div><div>${inr(k.total)} · deposit ${inr(k.deposit)} (${esc(k.depositMode||"—")}, ${esc(k.depositStatus)})</div><div>UPI ref</div><div>${esc(k.upiRef||"—")} ${k.upiClaimedAt?"· claimed "+when(k.upiClaimedAt):""}</div><div>Booked / cancelled</div><div>${when(k.createdAt)} / ${when(k.cancelledAt)}</div><div>Refund window</div><div>${k.refundWindowHours} h before</div></div>`:""}
+   ${d.status==="open"?`<div class="row" style="margin-top:10px"><button class="btn" data-dis="${d.id}">Record decision…</button></div>`:`<p><i>Decision (${when(d.resolvedAt)}): ${esc(d.decision)}</i></p>`}</div>`}).join(""):`<p class="muted">No disputes.</p>`}</div>`;
+ $("#dst").onchange=e=>{st.dstatus=e.target.value;go("disputes")};
+ $("#main").onclick=async e=>{const z=e.target.closest("[data-biz]");if(z){e.preventDefault();return openBiz(+z.dataset.biz)}
+  const b=e.target.closest("[data-dis]");if(!b)return;const n=prompt("Your decision (kept in the record):");if(!n||!n.trim())return;
+  try{await Centra.post(`/api/admin/disputes/${b.dataset.dis}/resolve`,{decision:n});toast("Recorded");go("disputes")}catch(err){toast(err.message)}}}
+async function log(){const r=await Centra.get("/api/admin/actions");
+ $("#main").innerHTML=`<div class="panel"><h1>Action log</h1><p class="muted">Every admin action, newest first (last 200).</p>${r.actions.length?`<div class="tablewrap"><table><thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Business</th><th>Note</th></tr></thead><tbody>${r.actions.map(a=>`<tr><td>${when(a.at)}</td><td>${esc(a.admin)}</td><td>${esc(a.action)}</td><td>${esc(a.business)}</td><td>${esc(a.note)}</td></tr>`).join("")}</tbody></table></div>`:`<p class="muted">Nothing yet.</p>`}</div>`}
+boot();
+</script>
+</body>
+</html>

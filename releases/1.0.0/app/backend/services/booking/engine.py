@@ -499,10 +499,15 @@ def claim_deposit(db: Session, biz: Business, b: Booking, ref: str, now: datetim
             db.flush()
             log.info("deposit claim after hold expired booking=%s", b.code,
                      extra={"event": "deposit.claim_late", "business_id": biz.id, "booking": b.code})
-            raise AppError(410, "hold_expired", "The 10-minute hold ended before payment was confirmed, so the slot "
-                                                "was released. If you already paid, contact the business with your "
-                                                "UPI reference so they can refund you or rebook you.")
+            raise AppError(410, "hold_expired", f"The {get_settings().booking_hold_minutes}-minute hold ended before "
+                                                "payment was confirmed, so the slot was released. If you already "
+                                                "paid, contact the business with your UPI reference so they can "
+                                                "refund you or rebook you.")
+        if not ref:      # required: it is what the owner (and CENTRA, in a dispute) matches in the UPI app
+            raise bad_request("Enter the UPI reference (the 12-digit number or transaction ID) shown in your UPI "
+                              "app after paying.", code="upi_ref_required")
         b.deposit_status, b.upi_ref, b.hold_expires_at = "claimed", ref, None
+        b.upi_claimed_at, b.upi_reminder_sent = now, False
         db.flush()
     from services.notifications.service import booking_line, notify
 

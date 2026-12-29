@@ -19,7 +19,7 @@ def _book(c, slug, sid, d, t, email="c@y.com", phone="9876543210", pay=False):
     assert r.status_code == 200, r.text
     data = r.json()
     if pay:  # customer pays by UPI and taps "I've paid"; the owner confirms the money arrived
-        assert c.post("/api/public/manage/claim-payment", json={"token": data["token"]}).status_code == 200
+        assert c.post("/api/public/manage/claim-payment", json={"token": data["token"], "ref": "412345678901"}).status_code == 200
         bid = _row(c, data["booking"]["code"])["id"]
         assert c.post(f"/api/dashboard/appointments/{bid}/deposit", json={"action": "received"}).status_code == 200
     return data["booking"]["code"]

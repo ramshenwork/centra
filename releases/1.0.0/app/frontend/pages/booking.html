@@ -111,6 +111,7 @@
           <div class="confirm-card" id="manage-summary"></div>
           <div class="manage-actions"><button class="btn secondary" id="reschedule-btn">Reschedule</button><button class="btn secondary" id="cancel-btn">Cancel booking</button></div>
           <div class="note" id="manage-note"></div>
+          <p style="text-align:center;font-size:12px;margin:10px 0 0"><button type="button" class="btn secondary" id="dispute-btn" style="width:100%">Problem with this booking? Raise a dispute with CENTRA</button></p>
           <div id="rate-later-manage"></div>
           <div class="btn-row"><button class="btn primary" id="back-confirmation">Back to confirmation</button></div>
         </section>
@@ -240,7 +241,7 @@ function renderUpi(pay){const until=pay.hold_expires_at?new Date(pay.hold_expire
   <a class="btn primary" style="margin-top:12px" href="${escapeHTML(pay.upi_link)}">Pay with a UPI app</a>
   <img class="qr" src="${escapeHTML(pay.qr)}" alt="UPI QR code for ${escapeHTML(pay.upi_id)}">
   <div class="payto">On a computer? Scan this QR with PhonePe, Google Pay, CRED or any UPI app.<br>UPI ID: <strong>${escapeHTML(pay.upi_id)}</strong> · Note: ${escapeHTML(pay.note)}</div>
-  <div class="claim"><div class="field"><label for="upi-ref">UPI reference number <span style="font-weight:500;color:var(--muted)">(optional, the 12-digit number in your UPI app)</span></label><input id="upi-ref" inputmode="numeric" maxlength="35" autocomplete="off"></div>
+  <div class="claim"><div class="field"><label for="upi-ref">UPI reference number <span style="font-weight:500;color:var(--muted)">(required: the 12-digit number in your UPI app)</span></label><input id="upi-ref" inputmode="numeric" maxlength="35" autocomplete="off"></div>
   <button class="btn primary" id="claim-paid" style="width:100%">I've paid</button></div></div>`;
  $("claim-paid").onclick=claimPaid}
 async function claimPaid(){const btn=$("claim-paid");btn.disabled=true;
@@ -287,6 +288,8 @@ $("manage-booking").onclick=()=>{state.fromBooking=true;openManage()};
 $("back-confirmation").onclick=()=>showSuccess();
 async function loadPayment(){try{const r=await Centra.post("/api/public/bookings/pay",{token:state.token});state.payment=r.payment;showSuccess()}catch(e){toast(e.message);if(e.code==="hold_expired"){state.booking.status="expired";state.booking.status_label="Expired";showSuccess()}}}
 $("pay-retry").onclick=loadPayment;
+$("dispute-btn").onclick=async()=>{const r=prompt("Tell CENTRA support what went wrong (at least 10 characters). Include your UPI reference if it's about a payment. CENTRA usually replies within 48 hours.");if(!r||!r.trim())return;
+ try{const x=await Centra.post("/api/public/manage/dispute",{token:state.token,reason:r});toast(x.message)}catch(e){toast(e.message)}};
 $("cancel-btn").onclick=()=>{const b=state.booking;const hrs=(new Date(b.date+"T"+b.time+":00")-new Date())/36e5;$("modal").classList.add("open");
  const mins=hrs*60;$("modal-copy").textContent=b.deposit_status==="paid"&&b.deposit_mode==="centra"?(mins>=b.late_cancel_minutes?`You're cancelling at least ${b.late_cancel_minutes} minutes before your appointment, so your ${money(b.deposit)} deposit will be refunded in full to the account you paid from.`:`You're cancelling less than ${b.late_cancel_minutes} minutes before your appointment, so the deposit is not refunded.`):b.deposit_status==="paid"?(hrs>=b.refund_window_hours?"You're cancelling more than "+b.refund_window_hours+" hours before your appointment, so your deposit will be refunded in full: the business sends it back to the UPI account you paid from.":"You're cancelling within "+b.refund_window_hours+" hours of your appointment, so the deposit is not refunded."):b.deposit_status==="claimed"?"Your booking will be cancelled. If the business received your deposit, it will send it back by UPI.":"Your appointment will be cancelled."};
 $("modal-close").onclick=()=>$("modal").classList.remove("open");
